@@ -8,8 +8,8 @@ if (-not $destinationRoot.StartsWith($projectRoot + [System.IO.Path]::DirectoryS
 $null = New-Item -ItemType Directory -Path $destinationRoot -Force
 $included = @(
     'README.md', 'package.json', 'package-lock.json', '.gitignore',
-    'start.cmd', 'server.js', 'model.js', 'app.js', 'api.js', 'icons.js',
-    'index.html', 'style.css', 'model.test.js', 'server.test.js',
+    'start.cmd', 'server.js', 'auth-service.js', 'mailer.js', 'casso.js', '.env.example', '.env.casso.example', 'model.js', 'app.js', 'api.js', 'icons.js',
+    'index.html', 'style.css', 'model.test.js', 'server.test.js', 'auth.test.js', 'mailer.test.js',
     'playwright.config.js', 'tests', 'docs', 'scripts'
 )
 $sourcePaths = foreach ($name in $included) {

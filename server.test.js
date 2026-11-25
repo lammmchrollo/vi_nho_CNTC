@@ -67,10 +67,184 @@ function rawRequest(base, pathname, headers) {
   });
 }
 
+test('MB chỉ mở cho chủ sổ và ghi giao dịch đã xác nhận đúng một lần', async t => {
+  const directory = mkdtempSync(path.join(tmpdir(), 'vi-nho-bank-'));
+  const dbPath = path.join(directory, 'test.sqlite');
+  const messages = [];
+  let clock = Date.parse('2026-11-25T12:00:00Z');
+  const config = {dbPath, now: () => clock, authResponseFloorMs: 0, authRateLimit: 100,
+    mailer: {isConfigured: true, async sendOtp(message) { messages.push(message); }},
+    otpSecret: 'bank-test-secret-at-least-32-characters', cassoEnv: {}};
+  let server = createApp(config);
+  let base = await listen(server);
+  t.after(async () => {
+    if (server.listening) await close(server);
+    rmSync(directory, {recursive: true, force: true});
+  });
+  const account = {name: 'Chủ sổ', email: 'owner@example.test', password: 'bank owner test password'};
+  const owner = await registeredAccount(base, account, messages);
+  const visitor = await registeredAccount(base, {...account, email: 'visitor@example.test'}, messages);
+  await close(server);
+
+  const payload = data => Response.json({error: 0, data});
+  let providerCalls = 0;
+  let providerOffline = false;
+  const cassoFetch = async (url, options) => {
+    providerCalls++;
+    if (providerOffline) return Response.json({}, {status: 503});
+    if (url.pathname === '/oauth/token') return Response.json({access_token: 'mock.casso.jwt'});
+    assert.equal(options.method, 'GET');
+    if (url.pathname === '/flow/v3/accounts') return payload([
+      {id: 11, BIN: 970422, serviceType: 'personal', currency: 'VND', accountNumber: '123456789012'},
+      {id: 12, BIN: 970422, serviceType: 'personal', currency: 'VND', accountNumber: '987654321123'}
+    ]);
+    assert.equal(url.pathname, '/flow/v3/accounts/11/transactions');
+    return payload({page: 1, totalPages: 1, totalRecords: 2, records: [
+      {privateId: 1, amount: -25000, transactionDate: '2026-11-25', description: 'Thanh toán mẫu'},
+      {privateId: 2, amount: 55000, transactionDate: '2026-11-24', description: 'Tiền vào mẫu'}
+    ]});
+  };
+  const cassoEnv = {
+    CASSO_APP_ID: 'synthetic-id', CASSO_APP_SECRET: 'synthetic-secret',
+    CASSO_ACCOUNT_ID: '11', CASSO_OWNER_ID: owner.data.user.id
+  };
+  server = createApp({...config, cassoFetch, cassoEnv});
+  base = await listen(server);
+  const preview = cookie => request(base, '/api/bank/preview', {method: 'POST', cookie, json: {days: 30}});
+  const status = (cookie, refresh = false) => request(base, '/api/bank/status', {method: 'POST', cookie, json: {refresh}});
+  const importRows = (cookie, json) => request(base, '/api/bank/import', {method: 'POST', cookie, json});
+  assert.equal((await preview()).response.status, 401);
+  assert.equal((await preview(visitor.cookie)).response.status, 403);
+  assert.equal((await status()).response.status, 401);
+  assert.equal((await status(visitor.cookie)).response.status, 403);
+  const demo = await request(base, '/api/demo', {method: 'POST', json: {}});
+  assert.equal((await preview(demo.cookie)).response.status, 403);
+  assert.equal((await status(demo.cookie)).response.status, 403);
+  assert.equal(providerCalls, 0);
+  assert.equal((await request(base, '/api/session', {cookie: owner.cookie})).data.user.bankEnabled, true);
+
+  const manual = await request(base, '/api/transactions', {method: 'POST', cookie: owner.cookie, json: {
+    revision: owner.data.revision, transaction: {
+      id: 'similar-manual', type: 'out', amount: 25000, date: '2026-11-25', category: 'Khác', note: ''
+    }
+  }});
+  assert.equal(manual.response.status, 201);
+  const first = await preview(owner.cookie);
+  assert.equal(first.response.status, 200);
+  assert.equal(first.data.account, '••••9012');
+  assert.deepEqual(first.data.rows.map(row => [row.type, row.amount, row.similar]), [['out', 25000, true], ['in', 55000, false]]);
+  assert.doesNotMatch(JSON.stringify(first.data), /123456789012|987654321123|synthetic-secret|mock.casso.jwt/);
+  const lastCheck = await status(owner.cookie);
+  assert.equal(lastCheck.response.status, 200);
+  assert.deepEqual(lastCheck.data, {days: 30, pending: 2, checkedAt: new Date(clock).toISOString(),
+    partial: false, error: null, checking: false, background: false});
+  assert.doesNotMatch(JSON.stringify(lastCheck.data), /Thanh toán mẫu|25000|9012/);
+  assert.equal((await status(owner.cookie, true)).data.checkedAt, lastCheck.data.checkedAt);
+  const body = {revision: manual.data.revision, previewId: first.data.previewId, ids: [first.data.rows[1].id]};
+  const secondLogin = await request(base, '/api/login', {method: 'POST', json: account});
+  assert.equal((await importRows(secondLogin.cookie, body)).data.error.code, 'bank_preview_expired');
+  assert.equal((await importRows(owner.cookie, {...body, ids: ['casso-' + 'a'.repeat(64)]})).response.status, 400);
+  assert.equal((await request(base, '/api/state', {cookie: owner.cookie})).data.state.transactions.length, 1);
+
+  const [a, b] = await Promise.all([importRows(owner.cookie, body), importRows(owner.cookie, body)]);
+  assert.ok([a, b].every(result => result.response.status === 200));
+  assert.deepEqual([a.data.imported, b.data.imported].sort(), [0, 1]);
+  assert.equal(providerCalls, 3);
+  assert.equal((await status(owner.cookie)).data.pending, 1);
+  assert.equal(providerCalls, 3);
+  const imported = a.data.state.transactions.find(row => row.source === 'mb');
+  assert.deepEqual(imported, {id: body.ids[0], source: 'mb', note: 'Tiền vào mẫu', type: 'in',
+    amount: 55000, date: '2026-11-24', category: 'Khác'});
+  const deleted = await request(base, '/api/transactions', {method: 'DELETE', cookie: owner.cookie,
+    json: {id: imported.id, revision: a.data.revision}});
+  assert.equal(deleted.response.status, 200);
+  const second = await preview(owner.cookie);
+  assert.equal(second.data.recorded, 1);
+  assert.deepEqual(second.data.rows.map(row => row.type), ['out']);
+  clock += 5 * 60 * 1000;
+  const expired = await importRows(owner.cookie, {previewId: second.data.previewId, ids: [second.data.rows[0].id], revision: deleted.data.revision});
+  assert.equal(expired.data.error.code, 'bank_preview_expired');
+  providerOffline = true;
+  const offline = await status(owner.cookie);
+  assert.match(offline.data.error, /HTTP 503/);
+  assert.equal(offline.data.pending, 1);
+  assert.equal(offline.data.checkedAt, lastCheck.data.checkedAt);
+  assert.equal(providerCalls, 7);
+  assert.equal((await status(owner.cookie, true)).data.error, offline.data.error);
+  assert.equal(providerCalls, 7);
+  providerOffline = false;
+  clock += 60 * 1000;
+  const recovered = await status(owner.cookie, true);
+  assert.equal(recovered.data.error, null);
+  assert.equal(recovered.data.pending, 1);
+  assert.equal(recovered.data.checkedAt, new Date(clock).toISOString());
+  assert.equal(providerCalls, 10);
+  const audit = await request(base, '/api/audit', {cookie: owner.cookie});
+  assert.equal(audit.data.events.filter(row => row.action === 'bank_import').length, 1);
+
+  await close(server);
+  clock += 5 * 60 * 1000;
+  const backgroundEnv = {...cassoEnv, CASSO_BACKGROUND: '1'};
+  t.mock.timers.enable({apis: ['setInterval']});
+  server = createApp({...config, cassoFetch, cassoEnv: backgroundEnv});
+  base = await listen(server);
+  const readRun = server.database.prepare('SELECT attempted_at, checked_at, candidate_ids, error FROM bank_monitor WHERE user_id = ?');
+  async function waitForRun() {
+    for (let retry = 0; retry < 100; retry++) {
+      const checkpoint = readRun.get(cassoEnv.CASSO_OWNER_ID);
+      if (checkpoint?.attempted_at === clock) return checkpoint;
+      await new Promise(resolve => setTimeout(resolve, 10));
+    }
+    assert.fail('background check did not finish');
+  }
+  const checkpoint = await waitForRun();
+  assert.equal(checkpoint.checked_at, clock);
+  assert.deepEqual(JSON.parse(checkpoint.candidate_ids), first.data.rows.map(row => row.id));
+  assert.equal(providerCalls, 13);
+
+  providerOffline = true;
+  clock += 5 * 60 * 1000;
+  t.mock.timers.tick(60 * 1000);
+  const interrupted = await waitForRun();
+  assert.equal(interrupted.checked_at, checkpoint.checked_at);
+  assert.match(interrupted.error, /HTTP 503/);
+  assert.equal(providerCalls, 14);
+
+  providerOffline = false;
+  clock += 5 * 60 * 1000;
+  t.mock.timers.tick(60 * 1000);
+  const resumed = await waitForRun();
+  assert.equal(resumed.checked_at, clock);
+  assert.equal(resumed.error, null);
+  assert.equal(providerCalls, 17);
+  assert.equal((await request(base, '/api/state', {cookie: owner.cookie})).data.revision, deleted.data.revision);
+
+  await close(server);
+  t.mock.timers.reset();
+  server = createApp({...config, cassoFetch, cassoEnv: backgroundEnv});
+  base = await listen(server);
+  const afterRestart = await status(owner.cookie);
+  assert.equal(afterRestart.data.background, true);
+  assert.equal(afterRestart.data.pending, 1);
+  assert.equal(afterRestart.data.checkedAt, new Date(clock).toISOString());
+  assert.equal(providerCalls, 17);
+});
+
+async function registeredAccount(base, account, messages) {
+  const requested = await request(base, '/api/register', {method:'POST',json:account});
+  assert.equal(requested.response.status,202);
+  const code = messages.filter(message => message.to === account.email).at(-1)?.code;
+  assert.match(code || '', /^\d{6}$/);
+  return request(base,'/api/register/verify',{method:'POST',json:{challengeId:requested.data.challengeId,code}});
+}
+
 test('HTTP API bảo vệ tài khoản, tách dữ liệu và lưu bền vững', async t => {
   const directory = mkdtempSync(path.join(tmpdir(), 'vi-nho-server-'));
   const dbPath = path.join(directory, 'test.sqlite');
-  let server = createApp({dbPath, authRateLimit: 100});
+  const messages = [];
+  const mailer = {isConfigured:true, sendOtp:async message => { messages.push(message); }};
+  const config = {dbPath, authRateLimit:100, mailer, authResponseFloorMs:0, otpSecret:'test-secret-for-server-tests-at-least-32-bytes'};
+  let server = createApp(config);
   let base = await listen(server);
   t.after(async () => {
     if (server.listening) await close(server);
@@ -150,7 +324,7 @@ test('HTTP API bảo vệ tài khoản, tách dữ liệu và lưu bền vững'
   let initialA;
 
   await t.test('đăng ký dùng prepared statements và phiên an toàn', async () => {
-    const registered = await request(base, '/api/register', {method: 'POST', json: accountA});
+    const registered = await registeredAccount(base,accountA,messages);
     assert.equal(registered.response.status, 201);
     assert.equal(registered.data.user.email, accountA.email);
     assert.equal(registered.data.state.version, 2);
@@ -166,8 +340,8 @@ test('HTTP API bảo vệ tài khoản, tách dữ liệu và lưu bền vững'
     initialA = registered.data;
 
     const duplicate = await request(base, '/api/register', {method: 'POST', json: accountA});
-    assert.equal(duplicate.response.status, 409);
-    assert.equal(duplicate.data.error.code, 'email_exists');
+    assert.equal(duplicate.response.status, 429);
+    assert.equal(duplicate.data.error.code, 'otp_cooldown');
     const session = await request(base, '/api/session', {cookie: cookieA});
     assert.equal(session.data.user.id, registered.data.user.id);
   });
@@ -216,9 +390,7 @@ test('HTTP API bảo vệ tài khoản, tách dữ liệu và lưu bền vững'
 
   await t.test('mỗi tài khoản và mỗi phiên demo có ví riêng', async () => {
     const accountB = {name: 'Bình', email: 'binh@example.com', password: 'another safe password'};
-    const registeredB = await request(base, '/api/register', {
-      method: 'POST', headers: {Origin: base}, json: accountB
-    });
+    const registeredB = await registeredAccount(base,accountB,messages);
     assert.equal(registeredB.response.status, 201);
     assert.notEqual(registeredB.data.user.id, initialA.user.id);
     const stateB = await request(base, '/api/state', {cookie: registeredB.cookie});
@@ -236,6 +408,50 @@ test('HTTP API bảo vệ tài khoản, tách dữ liệu và lưu bền vững'
     assert.equal(demo1.data.state.demo, true);
     assert.ok(demo1.data.state.transactions.length > 0);
     assert.equal(demo2.data.revision, 1);
+  });
+
+  await t.test('ghi từng giao dịch theo tài khoản và kiểm tra phiên bản khi thử lại', async () => {
+    const owner = await request(base, '/api/demo', {method: 'POST', json: {}});
+    const other = await request(base, '/api/demo', {method: 'POST', json: {}});
+    const endpoint = '/api/transactions';
+    const initial = owner.data.state.transactions[0];
+    const transaction = {...initial, id: 'scoped-manual-transaction', source: 'demo'};
+    const body = {transaction, revision: owner.data.revision};
+    const originalRow = () => server.database.prepare('SELECT rowid, source FROM transactions WHERE user_id = ? AND id = ?')
+      .get(owner.data.user.id, initial.id);
+    const before = originalRow();
+
+    assert.equal((await request(base, endpoint, {method: 'POST', json: body})).response.status, 401);
+    const created = await request(base, endpoint, {method: 'POST', cookie: owner.cookie, json: body});
+    assert.equal(created.response.status, 201);
+    assert.equal(created.data.revision, body.revision + 1);
+    assert.equal(created.data.state.transactions.find(row => row.id === transaction.id).source, 'manual');
+    assert.deepEqual(originalRow(), before);
+
+    const replay = await request(base, endpoint, {method: 'POST', cookie: owner.cookie, json: body});
+    assert.equal(replay.response.status, 409);
+    assert.equal(replay.data.error.code, 'revision_conflict');
+    assert.equal(replay.data.state.transactions.filter(row => row.id === transaction.id).length, 1);
+    const duplicate = await request(base, endpoint, {method: 'POST', cookie: owner.cookie,
+      json: {...body, revision: created.data.revision}});
+    assert.equal(duplicate.data.error.code, 'transaction_exists');
+    const crossWallet = await request(base, endpoint, {method: 'DELETE', cookie: other.cookie,
+      json: {id: transaction.id, revision: other.data.revision}});
+    assert.equal(crossWallet.response.status, 404);
+
+    const updated = await request(base, endpoint, {method: 'PATCH', cookie: owner.cookie,
+      json: {transaction: {...initial, note: 'Giao dịch mẫu đã sửa', source: 'manual'}, revision: created.data.revision}});
+    assert.equal(updated.response.status, 200);
+    assert.deepEqual(updated.data.state.transactions[0], {...initial, note: 'Giao dịch mẫu đã sửa'});
+    assert.deepEqual(originalRow(), before);
+    assert.deepEqual(updated.data.state.budgets, owner.data.state.budgets);
+    const deleted = await request(base, endpoint, {method: 'DELETE', cookie: owner.cookie,
+      json: {id: transaction.id, revision: updated.data.revision}});
+    assert.equal(deleted.response.status, 200);
+    assert.ok(!deleted.data.state.transactions.some(row => row.id === transaction.id));
+    const audit = await request(base, '/api/audit', {cookie: owner.cookie});
+    assert.deepEqual(audit.data.events.slice(0, 3).map(event => event.action),
+      ['transaction_deleted', 'transaction_updated', 'transaction_created']);
   });
 
   await t.test('giới hạn dung lượng body và số lần thử xác thực', async () => {
@@ -300,7 +516,7 @@ test('HTTP API bảo vệ tài khoản, tách dữ liệu và lưu bền vững'
 
   await t.test('SQLite giữ dữ liệu sau khi khởi động lại', async () => {
     await close(server);
-    server = createApp({dbPath, authRateLimit: 100});
+    server = createApp(config);
     base = await listen(server);
     const login = await request(base, '/api/login', {
       method: 'POST', json: {email: accountA.email, password: accountA.password}
@@ -316,11 +532,18 @@ test('HTTP API bảo vệ tài khoản, tách dữ liệu và lưu bền vững'
     const wrong = await request(base, '/api/password', {method: 'POST', cookie: cookieA,
       json: {currentPassword: 'not the password', newPassword: 'brand new password 1'}});
     assert.equal(wrong.response.status, 401);
+    const challenge = await request(base,'/api/password/otp',{method:'POST',cookie:cookieA,
+      json:{currentPassword:accountA.password}});
+    assert.equal(challenge.response.status,202);
+    const code = messages.filter(message => message.to === accountA.email && message.purpose === 'password_change').at(-1).code;
     const changed = await request(base, '/api/password', {method: 'POST', cookie: cookieA,
-      json: {currentPassword: accountA.password, newPassword: 'brand new password 1'}});
+      json: {challengeId:challenge.data.challengeId,code,currentPassword: accountA.password, newPassword: 'brand new password 1'}});
     assert.equal(changed.response.status, 200);
     assert.equal((await request(base, '/api/state', {cookie: other.cookie})).response.status, 401);
-    assert.equal((await request(base, '/api/state', {cookie: cookieA})).response.status, 200);
+    assert.equal((await request(base, '/api/state', {cookie: cookieA})).response.status, 401);
+    const newLogin = await request(base,'/api/login',{method:'POST',json:{email:accountA.email,password:'brand new password 1'}});
+    assert.equal(newLogin.response.status,200);
+    cookieA = newLogin.cookie;
     const audit = await request(base, '/api/audit', {cookie: cookieA});
     assert.ok(audit.data.events.some(event => event.action === 'password_change'));
 

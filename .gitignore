@@ -9,9 +9,15 @@ data/
 .env
 .env.*
 !.env.example
+!.env.casso.example
 npm-debug.log*
 coverage/
 test-results/
 playwright-report/
 submission/
+__pycache__/
+docs/slides-preview/
+docs/slides-preview-8/
+docs/ViNho_7Slide_KiemTra.json
+docs/ViNho_8Slide_KiemTra.json
 .DS_Store

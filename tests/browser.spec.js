@@ -2,7 +2,7 @@
 
 const {test, expect} = require('@playwright/test');
 const path = require('node:path');
-const {mkdirSync} = require('node:fs');
+const {mkdirSync, readFileSync} = require('node:fs');
 
 const screenshotDir = path.join(__dirname, '..', 'docs', 'screenshots');
 const pageErrors = new WeakMap();
@@ -12,7 +12,8 @@ test.beforeEach(async ({page}) => {
   pageErrors.set(page, errors);
   page.on('pageerror', error => errors.push(error.message));
   page.on('console', message => {
-    if (message.type() === 'error' && !message.text().includes('favicon.ico')) errors.push('console: ' + message.text());
+    const expectedClientError = /Failed to load resource:.*\b4\d\d\b/.test(message.text());
+    if (message.type() === 'error' && !message.text().includes('favicon.ico') && !expectedClientError) errors.push('console: ' + message.text());
   });
   page.on('requestfailed', request => {
     if (!request.url().endsWith('/favicon.ico')) errors.push('requestfailed: ' + request.url());
@@ -59,9 +60,34 @@ async function register(page, label = 'e2e') {
   await form.locator('[name="name"]').fill(account.name);
   await form.locator('[name="email"]').fill(account.email);
   await form.locator('[name="password"]').fill(account.password);
-  await form.getByRole('button', {name: /Tạo tài khoản/}).click();
+  if (await form.locator('[name="confirmPassword"]').count()) await form.locator('[name="confirmPassword"]').fill(account.password);
+  await form.locator('[type="submit"]').click();
+  await expect(page.locator('#otp-form')).toBeVisible();
+  await expect(page.locator('#application')).toBeHidden();
+  const code = await latestOtp(account.email);
+  await page.locator('#otp-form [name="code"]').fill(code);
+  await page.locator('#otp-form [type="submit"]').click();
   await expect(page.locator('#application')).toBeVisible();
   return account;
+}
+
+async function latestOtp(email) {
+  let code;
+  await expect.poll(() => {
+    try {
+      const rows = readFileSync(process.env.VN_TEST_MAILBOX, 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse);
+      code = rows.filter(row => row.to.toLowerCase() === email.toLowerCase()).at(-1)?.code;
+      return /^\d{6}$/.test(String(code || ''));
+    } catch { return false; }
+  }, {message: 'OTP phải được gửi qua private test mailer'}).toBe(true);
+  return code;
+}
+
+async function login(page, email, password) {
+  const form = page.locator('#auth-form');
+  await form.locator('[name="email"]').fill(email);
+  await form.locator('[name="password"]').fill(password);
+  await form.locator('[type="submit"]').click();
 }
 
 async function addTransaction(page, {type = 'out', amount, category, note, date}, {expectSuccess = true} = {}) {
@@ -158,6 +184,11 @@ test('CRUD thu chi, tìm kiếm, bộ lọc, CSV và chống XSS', async ({page}
   await page.locator('#category-filter').selectOption('Sức khỏe');
   const attackRow = page.locator('#table-results tbody tr').filter({hasText: 'XSS E2E'});
   await expect(attackRow).toHaveCount(1);
+  await expect(attackRow).toContainText('Nhập tay');
+  await page.getByRole('combobox', {name: 'Nguồn giao dịch'}).selectOption('demo');
+  await expect(attackRow).toHaveCount(0);
+  await page.getByRole('combobox', {name: 'Nguồn giao dịch'}).selectOption('manual');
+  await expect(attackRow).toHaveCount(1);
   expect(await page.evaluate(() => window.__xssExecuted)).toBe(0);
   await expect(page.locator('img[src="x"]')).toHaveCount(0);
 
@@ -201,6 +232,52 @@ test('chi mới làm vượt ngân sách hiện tại và cảnh báo đúng s�
   await expect(food).toContainText('103%');
   await expect(food).toContainText(/Vượt\s+60\.000/);
   await expect(page.locator('.alert').filter({hasText: '1 danh mục đã vượt hạn mức'})).toBeVisible();
+});
+
+test('xem trước MB, chọn giao dịch và hiển thị nguồn sau ghi sổ', async ({page}) => {
+  await register(page, 'bank-preview');
+  const confirmations = [];
+  await page.route('**/api/bank/status', route => route.fulfill({json: {
+    days: 30, pending: confirmations.length ? 0 : 1, checkedAt: new Date().toISOString(),
+    partial: false, error: null, checking: false, background: true
+  }}));
+  await page.route('**/api/session', async route => {
+    const response = await route.fetch();
+    const data = await response.json();
+    await route.fulfill({response, json: {...data, user: {...data.user, bankEnabled: true}}});
+  });
+  await page.reload();
+  await navigate(page, 'transactions');
+  await expect(page.locator('#bank-status-text')).toHaveText('1 giao dịch MB chờ duyệt');
+  await expect(page.locator('#bank-status-detail')).toContainText('Kiểm tra nền đang bật');
+  const month = await page.locator('#month').inputValue();
+  const date = month + '-01';
+  const row = {id: 'casso-' + 'f'.repeat(64), type: 'in', source: 'mb', category: 'Khác',
+    date, amount: 25000, note: 'Giao dịch MB xem trước'};
+  await page.route('**/api/bank/preview', route => route.fulfill({json: {
+    previewId: 'test-preview', fromDate: date, toDate: date, account: '••••0017', recorded: 0, partial: false,
+    rows: [{...row, similar: false}]
+  }}));
+  await page.route('**/api/bank/import', route => {
+    confirmations.push(route.request().postDataJSON());
+    return route.fulfill({json: {imported: 1, skipped: 0, revision: 2,
+      state: {version: 2, demo: false, transactions: [row], budgets: [], goals: [], recurring: []}}});
+  });
+  await page.getByRole('button', {name: 'Nhập từ MB'}).click();
+  await page.getByRole('button', {name: 'Tải giao dịch'}).click();
+  const checkbox = page.getByRole('checkbox', {name: /Giao dịch MB xem trước/});
+  await expect(checkbox).toBeVisible();
+  await expect(checkbox).not.toBeChecked();
+  await page.getByRole('button', {name: 'Ghi vào sổ'}).click();
+  await expect(page.getByRole('alert')).toContainText('Hãy chọn ít nhất một giao dịch.');
+  expect(confirmations).toHaveLength(0);
+  await checkbox.check();
+  await page.getByRole('button', {name: 'Ghi vào sổ'}).click();
+  await expect(page.locator('#dialog')).toBeHidden();
+  expect(confirmations).toEqual([{previewId: 'test-preview', ids: [row.id], revision: 1}]);
+  await expect(page.getByRole('combobox', {name: 'Nguồn giao dịch'})).toHaveValue('mb');
+  await expect(page.locator('#table-results')).toContainText('Giao dịch MB xem trước');
+  await expect(page.locator('#bank-status-text')).toHaveText('0 giao dịch MB chờ duyệt');
 });
 
 test('tạo mục tiêu, cập nhật tích lũy rồi xóa', async ({page}) => {
@@ -329,5 +406,119 @@ test('hai tab phát hiện revision conflict, tải bản mới rồi cho phép 
   await second.locator('#search').fill('Thay đổi sau khi tải mới');
   await expect(second.locator('#table-results')).toContainText('Thay đổi sau khi tải mới');
   expect(secondErrors).toEqual([]);
+  await second.close();
+});
+
+test('đăng ký cần OTP email, hồ sơ cập nhật an toàn và tồn tại sau tải lại', async ({page}) => {
+  const account = {name:'Hồ sơ ban đầu',email:`profile-${Date.now()}@example.test`,password:'Profile-password-2026!'};
+  await page.goto('/');
+  await page.locator('#auth-switch').click();
+  const form = page.locator('#auth-form');
+  await form.locator('[name="name"]').fill(account.name);
+  await form.locator('[name="email"]').fill(account.email);
+  await form.locator('[name="password"]').fill(account.password);
+  if (await form.locator('[name="confirmPassword"]').count()) await form.locator('[name="confirmPassword"]').fill(account.password);
+  const responsePromise = page.waitForResponse(r => r.url().endsWith('/api/register') && r.request().method() === 'POST');
+  await form.locator('[type="submit"]').click();
+  const response = await responsePromise;
+  expect(response.status()).toBe(202);
+  const challenge = await response.json();
+  expect(challenge).not.toHaveProperty('code');
+  expect(challenge).not.toHaveProperty('otp');
+  expect(challenge).not.toHaveProperty('user');
+  await expect(page.locator('#otp-form')).toBeVisible();
+  await expect(page.locator('#application')).toBeHidden();
+  expect((await page.request.get('/api/state')).status()).toBe(401);
+  await expect(page.locator('#resend-code')).toBeDisabled();
+  const code = await latestOtp(account.email);
+  await page.locator('#otp-form [name="code"]').fill(code === '000000' ? '111111' : '000000');
+  await page.locator('#otp-form [type="submit"]').click();
+  await expect(page.locator('#otp-form .error')).not.toBeEmpty();
+  await expect(page.locator('#application')).toBeHidden();
+  await page.locator('#otp-form [name="code"]').fill(code);
+  await page.locator('#otp-form [type="submit"]').click();
+  await expect(page.locator('#application')).toBeVisible();
+
+  await navigate(page,'profile');
+  const profile = page.locator('#profile-form');
+  await profile.locator('[name="name"]').fill('Nguyễn Minh An');
+  await profile.locator('[name="phone"]').fill('+84912345678');
+  await profile.locator('[name="bio"]').fill('<img src=x onerror=alert(1)> Chỉ là văn bản hồ sơ.');
+  await profile.locator('[type="submit"]').click();
+  await expect(page.locator('#user-name')).toHaveText('Nguyễn Minh An');
+  await page.reload();
+  await expect(page.locator('#profile-form [name="phone"]')).toHaveValue('+84912345678');
+  await expect(page.locator('img[src="x"]')).toHaveCount(0);
+  const result = await (await page.request.get('/api/profile')).json();
+  expect(result.user.emailVerified).toBe(true);
+  expect(result.user.name).toBe('Nguyễn Minh An');
+  await page.setViewportSize({width:390,height:844});
+  await assertNoHorizontalOverflow(page);
+  await page.screenshot({path:path.join(screenshotDir,'profile-security.png'),fullPage:true});
+});
+
+test('form đăng nhập chấp nhận mật khẩu cũ ngắn và giữ email khi chuyển sang khôi phục', async ({page}) => {
+  const submitted = [];
+  await page.route('**/api/login', route => {
+    submitted.push(route.request().postDataJSON());
+    return route.fulfill({status: 401, json: {error: {code: 'invalid_credentials', message: 'Email hoặc mật khẩu không đúng.'}}});
+  });
+  await page.goto('/');
+  const form = page.locator('#auth-form');
+  await form.locator('[name="email"]').fill('legacy@example.test');
+  await form.locator('[name="password"]').fill('old-pass');
+  await form.getByRole('button', {name: 'Đăng nhập'}).click();
+  await expect(form.getByRole('alert')).toContainText('Email hoặc mật khẩu không đúng.');
+  expect(submitted).toEqual([{email: 'legacy@example.test', password: 'old-pass'}]);
+  await page.getByRole('button', {name: 'Quên mật khẩu?'}).click();
+  await expect(page.locator('#forgot-form [name="email"]')).toHaveValue('legacy@example.test');
+  await page.getByRole('button', {name: 'Quay lại đăng nhập'}).click();
+  await expect(form.locator('[name="email"]')).toHaveValue('legacy@example.test');
+});
+
+test('quên mật khẩu yêu cầu OTP và hủy cả phiên còn mở', async ({page,context}) => {
+  const account = await register(page,'password-reset');
+  const second = await context.newPage();
+  await second.goto('/');
+  await expect(second.locator('#application')).toBeVisible();
+  await page.locator('#logout').click();
+  await page.locator('#forgot-password').click();
+  await page.locator('#forgot-form [name="email"]').fill(account.email);
+  await page.locator('#forgot-form [type="submit"]').click();
+  await expect(page.locator('#reset-form')).toBeVisible();
+  const nextPassword = 'Reset-secure-password-2026!';
+  await page.locator('#reset-form [name="code"]').fill(await latestOtp(account.email));
+  await page.locator('#reset-form [name="newPassword"]').fill(nextPassword);
+  await page.locator('#reset-form [name="confirmPassword"]').fill(nextPassword);
+  await page.locator('#reset-form [type="submit"]').click();
+  await expect(page.locator('#auth-form')).toBeVisible();
+  await expect(page.locator('#application')).toBeHidden();
+  expect((await second.request.get('/api/state')).status()).toBe(401);
+  await login(page,account.email,account.password);
+  await expect(page.locator('#auth-error')).toContainText('Email hoặc mật khẩu không đúng');
+  await login(page,account.email,nextPassword);
+  await expect(page.locator('#application')).toBeVisible();
+  await second.close();
+});
+
+test('đổi mật khẩu cần mật khẩu hiện tại và OTP, đăng xuất mọi phiên', async ({page,context}) => {
+  const account = await register(page,'password-change');
+  const second = await context.newPage();
+  await second.goto('/');
+  await expect(second.locator('#application')).toBeVisible();
+  await navigate(page,'profile');
+  await page.locator('[data-action="change-password"]').first().click();
+  await page.locator('#password-otp-form [name="currentPassword"]').fill(account.password);
+  await page.locator('#password-otp-form [type="submit"]').click();
+  await expect(page.locator('#password-form')).toBeVisible();
+  const nextPassword='Changed-secure-password-2026!';
+  await page.locator('#password-form [name="code"]').fill(await latestOtp(account.email));
+  await page.locator('#password-form [name="newPassword"]').fill(nextPassword);
+  await page.locator('#password-form [name="confirmPassword"]').fill(nextPassword);
+  await page.locator('#password-form [type="submit"]').click();
+  await expect(page.locator('#auth-form')).toBeVisible();
+  expect((await second.request.get('/api/state')).status()).toBe(401);
+  await login(page,account.email,nextPassword);
+  await expect(page.locator('#application')).toBeVisible();
   await second.close();
 });

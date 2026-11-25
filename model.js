@@ -3,6 +3,8 @@
 const Wallet = (() => {
   const expenses = ['Ăn uống', 'Di chuyển', 'Nhà ở', 'Học tập', 'Giải trí', 'Mua sắm', 'Sức khỏe', 'Khác'];
   const income = ['Lương', 'Trợ cấp', 'Học bổng', 'Kinh doanh', 'Đầu tư', 'Khác'];
+  const transactionSources = Object.freeze({manual: 'Nhập tay', recurring: 'Định kỳ', demo: 'Mô phỏng', mb: 'MB'});
+  const isBankTransactionId = value => typeof value === 'string' && /^casso-[a-f0-9]{64}$/.test(value);
   const limit = 1000000000;
   const maxRows = {transactions: 10000, budgets: 1000, goals: 1000, recurring: 1000};
   const pad = value => String(value).padStart(2, '0');
@@ -36,9 +38,16 @@ const Wallet = (() => {
     return normalized;
   }
 
-  function normalizeTransaction(row, index) {
+  function transactionSource(row) {
+    if (row.source != null) return row.source;
+    if (/^rec-.+-20\d{2}-(0[1-9]|1[0-2])$/s.test(row.id)) return 'recurring';
+    if (/^(?:demo-(?:income|out)-\d+|history-(?:job|food|travel|study|fun|shop|health)-20\d{4})$/.test(row.id)) return 'demo';
+    return 'manual';
+  }
+
+  function normalizeTransaction(row, index = 0) {
     const label = 'Giao dịch ' + (index + 1);
-    exactKeys(row, ['id', 'type', 'category', 'amount', 'date', 'note'], [], label);
+    exactKeys(row, ['id', 'type', 'category', 'amount', 'date', 'note'], ['source'], label);
     const id = boundedText(row.id, label + ': mã', 1, 100);
     if (row.type !== 'in' && row.type !== 'out') fail(label + ': loại giao dịch không hợp lệ.');
     const categories = row.type === 'in' ? income : expenses;
@@ -46,7 +55,12 @@ const Wallet = (() => {
     if (!validAmount(row.amount)) fail(label + ': số tiền phải là số nguyên dương không quá ' + limit + '.');
     if (!validDate(row.date)) fail(label + ': ngày phải hợp lệ trong giai đoạn 2000–2099.');
     const note = boundedText(row.note, label + ': ghi chú', 0, 100);
-    return {id, type: row.type, category: row.category, amount: row.amount, date: row.date, note};
+    if (hasOwn(row, 'source') && (typeof row.source !== 'string' || !hasOwn(transactionSources, row.source))) {
+      fail(label + ': nguồn giao dịch không hợp lệ.');
+    }
+    if (row.source === 'mb' && !isBankTransactionId(id)) fail(label + ': mã giao dịch MB không hợp lệ.');
+    return {id, type: row.type, category: row.category, amount: row.amount, date: row.date, note,
+      source: transactionSource({id, source: row.source})};
   }
 
   function normalizeBudget(row, index) {
@@ -414,7 +428,7 @@ const Wallet = (() => {
       const id = 'rec-' + rule.id + '-' + month;
       if (known.has(id)) continue;
       const date = month + '-' + pad(Math.min(rule.day, daysInMonth(month)));
-      const row = {id, type: rule.type, category: rule.category, amount: rule.amount, date, note: rule.note};
+      const row = {id, type: rule.type, category: rule.category, amount: rule.amount, date, note: rule.note, source: 'recurring'};
       added.push(row);
       known.add(id);
     }
@@ -564,10 +578,12 @@ const Wallet = (() => {
       {id: 'allowance', type: 'in', category: 'Trợ cấp', amount: 4000000, note: 'Trợ cấp gia đình hàng tháng', day: 1, startMonth: recurringStart, active: true},
       {id: 'rent', type: 'out', category: 'Nhà ở', amount: 1700000, note: 'Tiền phòng hàng tháng', day: 2, startMonth: recurringStart, active: true}
     ];
-    return validateState({version: 2, demo: true, transactions, budgets, goals, recurring});
+    return validateState({version: 2, demo: true,
+      transactions: transactions.map(row => ({...row, source: 'demo'})), budgets, goals, recurring});
   }
 
-  return {expenses, income, limit, localDate, validMonth, validDate, validAmount, period, totalSpent,
+  return {expenses, income, limit, maxTransactions: maxRows.transactions, transactionSources, transactionSource, isBankTransactionId,
+    normalizeTransaction, localDate, validMonth, validDate, validAmount, period, totalSpent,
     byCategory, budgetStatus, seed, validateState, summary, trend, forecast, insights, applyRecurring,
     toCSV, migrateLegacy, goalProgress, matchRecurring, safeToSpend, anomalies, copyBudgets, parseQuick};
 })();

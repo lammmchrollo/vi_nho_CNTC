@@ -18,6 +18,7 @@ const Api = (() => {
     if (!response.ok) {
       const error = new Error(result.error?.message || result.message || 'Thao tác chưa thành công. Vui lòng thử lại.');
       error.status = response.status;
+      error.code = result.error?.code || result.code || 'request_failed';
       error.payload = result;
       throw error;
     }

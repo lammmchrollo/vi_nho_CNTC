@@ -1,11 +1,15 @@
 {
   "name": "vi-nho",
-  "version": "2.1.0",
+  "version": "2.3.0",
   "private": true,
   "description": "Ví Nhỏ — Hệ thống quản lý tài chính cá nhân",
   "scripts": {
-    "start": "node server.js",
-    "test": "node --test model.test.js server.test.js",
+    "start": "node --env-file-if-exists=.env --env-file-if-exists=.env.casso server.js",
+    "bank:check": "node --env-file-if-exists=.env.casso scripts/check-casso.cjs",
+    "mail:check": "node --env-file-if-exists=.env scripts/check-mail.cjs",
+    "db:backup": "node --env-file-if-exists=.env scripts/wallet-backup.cjs backup",
+    "db:restore": "node scripts/wallet-backup.cjs restore",
+    "test": "node --test model.test.js server.test.js auth.test.js mailer.test.js tests/casso-check.test.cjs tests/wallet-backup.test.cjs",
     "test:e2e": "playwright test"
   },
   "engines": {
@@ -13,5 +17,8 @@
   },
   "devDependencies": {
     "@playwright/test": "^1.65.0"
+  },
+  "dependencies": {
+    "nodemailer": "^10.5.0"
   }
 }

@@ -1,0 +1,23 @@
+{
+  "version": "2.2.0",
+  "verified_date": "2026-11-13",
+  "unit_integration": {"command": "npm test", "passed": 57, "failed": 0},
+  "final_auth_validation": {"command": "node --test auth.test.js", "passed": 15, "failed": 0},
+  "browser": {"command": "npm run test:e2e", "passed": 13, "failed": 0},
+  "runtime_dependency_audit": {"command": "npm audit --omit=dev --json", "reported_vulnerabilities": 0},
+  "verified_behaviors": [
+    "Registration does not create an account or session before valid email OTP",
+    "OTP expires after 600 seconds, locks after five wrong attempts, and is single-use",
+    "Resend has a 60-second cooldown and invalidates previous challenges",
+    "Concurrent OTP requests reserve their rate limit before dispatching mail",
+    "Public registration/recovery responses do not depend on SMTP failure or account existence",
+    "Password reset/change revokes every existing session",
+    "Password-change OTP is bound to the requesting account and session",
+    "A password changed during asynchronous login verification cannot mint a stale session",
+    "Profile updates use an explicit field allowlist and preserve account ownership",
+    "Legacy-account migration preserves wallet access and does not classify users by email suffix",
+    "Finance workflows, XSS escaping, JSON backup/restore, and revision conflicts still pass"
+  ],
+  "email_testing": "Only synthetic mailers/transports were used. Gmail delivery requires local SMTP configuration and has not been tested against the user's real mailbox.",
+  "scope_limit": "These automated checks are not a penetration test or a guarantee of bank-grade security."
+}

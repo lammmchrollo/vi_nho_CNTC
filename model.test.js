@@ -182,7 +182,7 @@ test('applyRecurring tạo ID ổn định, chặn tạo lặp và chốt ngày 
   assert.equal(first.added.length, 1);
   assert.deepEqual(first.added[0], {
     id: 'rec-health-2028-02', type: 'out', category: 'Sức khỏe', amount: 300000,
-    date: '2028-02-29', note: 'Bảo hiểm'
+    date: '2028-02-29', note: 'Bảo hiểm', source: 'recurring'
   });
   const second = Wallet.applyRecurring(first.state, '2028-02');
   assert.equal(second.added.length, 0);
@@ -202,7 +202,8 @@ test('toCSV quote đúng và vô hiệu hóa công thức bảng tính độc h�
 
 test('migrateLegacy giữ cả khoản thu và chi, thêm các tập dữ liệu v2 rỗng', () => {
   const seeded = Wallet.seed('2026-11-09');
-  const legacy = {version: 1, demo: false, transactions: seeded.transactions, budgets: seeded.budgets};
+  const transactions = seeded.transactions.map(({source, ...row}) => row);
+  const legacy = {version: 1, demo: false, transactions, budgets: seeded.budgets};
   const migrated = Wallet.migrateLegacy(legacy);
   assert.equal(migrated.version, 2);
   assert.equal(migrated.transactions.length, seeded.transactions.length);
@@ -210,6 +211,8 @@ test('migrateLegacy giữ cả khoản thu và chi, thêm các tập dữ liệu
     seeded.transactions.filter(row => row.type === 'in').length);
   assert.deepEqual(migrated.goals, []);
   assert.deepEqual(migrated.recurring, []);
+  assert.equal(migrated.transactions.find(row => row.id === 'demo-income-1').source, 'demo');
+  assert.equal(migrated.transactions.find(row => row.id === 'rec-rent-2026-11').source, 'recurring');
   assert.throws(() => Wallet.migrateLegacy({...legacy, version: 0}), /Không hỗ trợ/);
 });
 

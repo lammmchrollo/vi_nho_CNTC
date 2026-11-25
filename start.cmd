@@ -15,5 +15,5 @@ if errorlevel 1 (
 )
 echo Open http://127.0.0.1:3000 in your browser.
 echo Keep this window open while using Vi Nho. Press Ctrl+C to stop.
-node server.js
+call npm start
 pause
