@@ -7,8 +7,8 @@ const {DatabaseSync} = require('node:sqlite');
 const {mkdtempSync, rmSync} = require('node:fs');
 const {tmpdir} = require('node:os');
 const path = require('node:path');
-const {createApp} = require('./server');
-const {createAuthService, normalizeEmail, hashPassword} = require('./auth-service');
+const {createApp} = require('../server');
+const {createAuthService, normalizeEmail, hashPassword} = require('../src/server/auth-service');
 
 async function listen(app) {
   await new Promise(resolve => app.listen(0,'127.0.0.1',resolve));

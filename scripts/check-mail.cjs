@@ -1,6 +1,6 @@
 'use strict';
 
-const {createMailer} = require('../mailer');
+const {createMailer} = require('../src/server/mailer');
 
 async function main() {
   const mailer = createMailer();

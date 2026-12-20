@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const Wallet = require('./model');
+const Wallet = require('../src/shared/model');
 
 const emptyState = () => ({version: 2, demo: false, transactions: [], budgets: [], goals: [], recurring: []});
 
@@ -130,7 +130,7 @@ test('seed và applyRecurring không ghi trùng lương, tiền phòng đã có'
 });
 
 test('số dư loại thu chưa nhận, giao dịch tương lai và giữ nguyên khi chuyển ví', () => {
-  const Finance = require('./finance');
+  const Finance = require('../src/shared/finance');
   const state = emptyState();
   state.finance = Finance.ledger(state);
   state.finance.accounts[0].opening = 300000;
@@ -147,7 +147,7 @@ test('số dư loại thu chưa nhận, giao dịch tương lai và giữ nguyê
 });
 
 test('ưu tiên danh mục MB đã xác nhận trong cùng sổ', () => {
-  const Finance = require('./finance');
+  const Finance = require('../src/shared/finance');
   const row = {type:'out',note:'GRAB BIKE 123'};
   assert.equal(Finance.suggest(row,[]),'Di chuyển');
   assert.equal(Finance.suggest(row,[{...row,source:'mb',category:'Khác'}]),'Khác');

@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const {createMailer} = require('./mailer');
+const {createMailer} = require('../src/server/mailer');
 
 const smtpEnv = (overrides = {}) => ({
   NODE_ENV: 'production',

@@ -1,7 +1,7 @@
 'use strict';
 
 const {parseArgs} = require('node:util');
-const {CassoError, readCasso} = require('../casso');
+const {CassoError, readCasso} = require('../src/server/casso');
 
 async function runProbe(options) {
   const {records, ...report} = await readCasso(options);

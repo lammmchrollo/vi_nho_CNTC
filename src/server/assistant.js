@@ -1,7 +1,7 @@
 'use strict';
 
-const Wallet = require('./model');
-const Finance = require('./finance');
+const Wallet = require('../shared/model');
+const Finance = require('../shared/finance');
 const Agent = require('./agent');
 
 const QUESTION_LIMIT = 240;

@@ -6,12 +6,15 @@ $projectRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $package = Get-Content -LiteralPath (Join-Path $projectRoot 'package.json') -Raw | ConvertFrom-Json
 if ($package.version -notmatch '^\d+\.\d+\.\d+$') { throw 'Expected a numeric release version.' }
 
-$files = @(
+# Keep the release and the Docker build on the same explicit source allowlist.
+$sourceFiles = Get-Content -LiteralPath (Join-Path $projectRoot '.dockerignore') |
+    Where-Object { $_ -match '^!src/(client|server|shared)/[a-z0-9.-]+$' } |
+    ForEach-Object { $_.Substring(1) }
+$files = @($sourceFiles) + @(
     '.env.example', '.env.casso.example', '.gitignore', 'README.md',
     'package.json', 'package-lock.json', 'start.cmd',
-    'server.js', 'auth-service.js', 'mailer.js', 'casso.js', 'assistant.js', 'finance.js', 'planning.js', 'agent.js', 'voice.js',
-    'index.html', 'style.css', 'app.js', 'api.js', 'model.js', 'icons.js',
-    'model.test.js', 'server.test.js', 'auth.test.js', 'mailer.test.js', 'playwright.config.js',
+    'server.js', 'Dockerfile', '.dockerignore', 'railway.toml', 'scripts/package-cloud.ps1',
+    'tests/model.test.js', 'tests/server.test.js', 'tests/auth.test.js', 'tests/mailer.test.js', 'playwright.config.js',
     'tests/browser.spec.js', 'tests/e2e-server.cjs', 'tests/casso-check.test.cjs', 'tests/wallet-backup.test.cjs', 'tests/assistant.test.cjs',
     'scripts/check-casso.cjs', 'scripts/check-mail.cjs', 'scripts/wallet-backup.cjs',
     'scripts/windows-service.ps1', 'scripts/WindowsTaskLauncher.cs', 'scripts/package-release.ps1', 'scripts/export-documents.py',

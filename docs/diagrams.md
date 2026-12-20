@@ -141,7 +141,7 @@ erDiagram
   }
 ~~~
 
-**Diễn giải:** đây là schema thực tế trong server.js. users là gốc ownership; wallet_meta tách revision/demo. sessions chỉ lưu id_hash, không lưu token thô và không được export. Mọi user_id là UUID dạng TEXT. Quan hệ nét đứt recurring–transactions là logic, không phải khóa ngoại: model tạo ID rec-{ruleId}-{month}; cặp khóa chính (user_id, id) và validation ID trùng giữ tính idempotent.
+**Diễn giải:** đây là schema thực tế trong src/server/http.js. users là gốc ownership; wallet_meta tách revision/demo. sessions chỉ lưu id_hash, không lưu token thô và không được export. Mọi user_id là UUID dạng TEXT. Quan hệ nét đứt recurring–transactions là logic, không phải khóa ngoại: model tạo ID rec-{ruleId}-{month}; cặp khóa chính (user_id, id) và validation ID trùng giữ tính idempotent.
 
 ## 5. Quy trình restore
 

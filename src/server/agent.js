@@ -1,8 +1,8 @@
 'use strict';
 
 const {randomUUID} = require('node:crypto');
-const Wallet = require('./model');
-const Finance = require('./finance');
+const Wallet = require('../shared/model');
+const Finance = require('../shared/finance');
 
 const fold = text => text.normalize('NFD').replace(/\p{M}/gu,'').toLowerCase().replace(/đ/g,'d')
   .replace(/[^\p{L}\d]+/gu,' ').trim();

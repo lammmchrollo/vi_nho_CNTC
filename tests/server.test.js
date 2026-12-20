@@ -7,8 +7,8 @@ const {tmpdir} = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const http = require('node:http');
-const {createApp} = require('./server');
-const Wallet = require('./model');
+const {createApp} = require('../server');
+const Wallet = require('../src/shared/model');
 
 function listen(server) {
   return new Promise((resolve, reject) => {
@@ -390,7 +390,7 @@ test('lệnh chuyển ví thuộc phiên, chỉ ghi khi xác nhận và không t
   const owner = await demo();
   const other = await demo();
   const state = owner.data.state;
-  state.finance = require('./finance').ledger(state);
+  state.finance = require('../src/shared/finance').ledger(state);
   state.finance.accounts[1].opening = 200000;
   state.finance.accounts.push({id:'momo',name:'MoMo',opening:0,archived:false});
   const saved = await request(base,'/api/state',{method:'PUT',cookie:owner.cookie,json:{state,revision:owner.data.revision}});
@@ -460,6 +460,7 @@ test('HTTP API bảo vệ tài khoản, tách dữ liệu và lưu bền vững'
     assert.equal(source.response.status, 404);
     assert.doesNotMatch(JSON.stringify(source.data), /DatabaseSync|password_hash/);
     for (const privateDocument of [
+      '/src/server/http.js', '/src/server/casso.js', '/.env', '/data/vinho.sqlite',
       '/docs/report.md', '/docs/presentation.md', '/docs/speaker-notes.md',
       '/docs/defense-kit.md', '/docs/test-evidence.json', '/docs/speaker-notes.html'
     ]) {

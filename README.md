@@ -2,6 +2,27 @@
 
 Ứng dụng web quản lý tài chính cá nhân cho sinh viên. Giao diện tiếng Việt, tiền VND, dữ liệu lưu trong SQLite trên máy chủ chạy ứng dụng, tách riêng theo từng tài khoản.
 
+## Cấu trúc dự án
+
+```text
+vi-nho/
+├── src/
+│   ├── client/         Giao diện, biểu đồ, gọi API và nhập giọng nói
+│   ├── server/         HTTP, SQLite, đăng nhập, OTP, Casso và trợ lý
+│   └── shared/         Mô hình dữ liệu và quy tắc tính toán dùng ở cả hai phía
+├── tests/              Kiểm thử Node.js, Playwright và máy chủ thử nghiệm
+├── scripts/            Kiểm tra kết nối, sao lưu, đóng gói và chạy trên Windows
+├── docs/               Tài liệu, sơ đồ, ảnh chụp và bài thuyết trình
+├── server.js           Khởi động máy chủ
+├── start.cmd           Khởi động trên Windows
+├── Dockerfile          Đóng gói ứng dụng
+└── railway.toml        Cấu hình triển khai
+```
+
+Để theo dõi một thao tác, bắt đầu từ [giao diện](src/client/app.js), qua [lớp gọi API](src/client/api.js) đến [bộ xử lý HTTP](src/server/http.js). Các phép tính nằm trong [model.js](src/shared/model.js) và [finance.js](src/shared/finance.js). Trợ lý xử lý câu hỏi trong [assistant.js](src/server/assistant.js) và tạo bản xem trước lệnh trong [agent.js](src/server/agent.js).
+
+Dữ liệu cục bộ nằm trong `data/`. Git bỏ qua thư mục này cùng `.env`, `.env.casso`, `node_modules/`, `test-results/` và `submission/`. Khi thêm tệp chạy mới, cập nhật danh sách trong `.dockerignore` để Docker và các gói phát hành cùng nhận tệp đó.
+
 ## Tính năng chính
 
 - Ghi thu/chi, có **nhập nhanh** kiểu ghi chú: `ăn trưa 35k`, `grab 50k hôm qua`, `+3tr lương`, `3/11 sách 120.000`.
@@ -31,11 +52,11 @@ Mở http://127.0.0.1:3000. Trên Windows có thể bấm đúp `start.cmd`.
 
 Gửi OTP qua Gmail/Google Workspace: làm theo [hướng dẫn Gmail](docs/GMAIL_SETUP.md), tự điền App Password vào `.env`. Quy tắc OTP, API và phiên được mô tả trong [tài liệu xác thực](docs/security-auth.md).
 
-Không mở trực tiếp `index.html` và không dùng `python -m http.server`: ứng dụng cần API của `server.js` để đăng nhập và lưu dữ liệu.
+Không mở trực tiếp `src/client/index.html` và không dùng `python -m http.server`: ứng dụng cần API của `server.js` để đăng nhập và lưu dữ liệu.
 
 ## Triển khai bản web 1.0
 
-Phiên bản web 1.0 dùng mã nguồn Ví Nhỏ 2.5.0. Trên Windows, chạy `./scripts/package-cloud.ps1` để tạo thư mục và ZIP trong `submission/`. Chỉ dùng thư mục đã đóng gói hoặc nhánh mã nguồn đã kiểm tra khi triển khai. Gói này chứa 20 tệp, không kèm database, tài liệu, ảnh, tệp cấu hình cá nhân hay lịch sử Git.
+Phiên bản web 1.0 dùng mã nguồn Ví Nhỏ 2.5.0. Trên Windows, chạy `./scripts/package-cloud.ps1` để tạo thư mục và ZIP trong `submission/`. Chỉ dùng thư mục đã đóng gói hoặc nhánh mã nguồn đã kiểm tra khi triển khai. Gói này chỉ chứa mã chạy và cấu hình triển khai, không kèm database, tài liệu, ảnh, tệp cấu hình cá nhân hay lịch sử Git.
 
 1. Trên Railway, tạo dịch vụ riêng, tạo miền HTTPS và gắn volume tại `/data`. Chạy một bản ứng dụng. Dockerfile đặt `VN_DB_PATH=/data/vinho.sqlite`. Đặt `AUTH_OTP_SECRET` ngẫu nhiên riêng cho production, tối thiểu 32 byte. Không dùng khóa đã lộ.
 2. Chạy `npm.cmd run db:owner` tại máy có sổ gốc và `CASSO_OWNER_ID` hợp lệ. Tệp SQLite trong `data/private/` chứa thông tin cá nhân, thông tin xác thực đã băm, lịch sử và dấu chống nhập trùng MB của chính chủ. Phiên đăng nhập, mã OTP và tài khoản khác bị loại khỏi bản sao.
@@ -202,20 +223,6 @@ Lệnh khôi phục yêu cầu một tệp đích mới. Để dùng bản đã 
 ## Gói phát hành Windows
 
 Chạy `.\scripts\package-release.ps1` để tạo ZIP trong `submission`. Gói chứa mã nguồn, các tệp cấu hình mẫu, kiểm thử và hướng dẫn. Khi giải nén sang thư mục mới, chạy `npm.cmd ci` rồi mở `start.cmd` để chạy thử.
-
-## Cấu trúc
-
-- `index.html`, `style.css`: khung giao diện, responsive laptop và điện thoại.
-- `app.js`: điều hướng, form, biểu đồ, gọi API.
-- `api.js`: lớp gọi `/api/*`.
-- `finance.js` tính số dư, công nợ, điểm nội bộ và đề xuất danh mục MB. `planning.js` điều khiển giao diện ví, công nợ và sử dụng quỹ.
-- `model.js`: quy tắc tài chính thuần (kiểm tra dữ liệu, tổng hợp, ngân sách, dự báo, hạn mức chi mỗi ngày, cảnh báo bất thường, nhập nhanh).
-- `assistant.js`: nhận diện câu hỏi tiếng Việt và trả lời bằng số liệu của sổ theo tháng, với GPT-6 Luna tùy chọn.
-- `server.js`: HTTP server, xác thực/OTP, hồ sơ, SQLite, kiểm soát xung đột bằng revision.
-- `casso.js`: đọc tài khoản và giao dịch từ Casso Flow V3 phía máy chủ.
-- `mailer.js`: gửi OTP thật qua Nodemailer SMTP với TLS bắt buộc; không log OTP/secret.
-- `mailer.test.js`, `auth.test.js`: test mailer và luồng xác thực; SMTP được giả lập trong test.
-- `docs/`: báo cáo, slide, kịch bản bảo vệ. Chạy `python scripts/export-documents.py` để tạo bản HTML/PDF/DOCX.
 
 ## Giới hạn
 

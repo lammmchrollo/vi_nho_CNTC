@@ -2,7 +2,7 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const {createFinancialAssistant, answerQuestion, previousMonth} = require('../assistant');
+const {createFinancialAssistant, answerQuestion, previousMonth} = require('../src/server/assistant');
 
 const month = '2026-11';
 const wallet = {
@@ -110,7 +110,7 @@ test('AI chỉ được chọn loại lệnh trong danh sách cho phép', async 
 });
 
 test('phân biệt người vay khi gõ lệnh cho vay', () => {
-  const Agent = require('../agent');
+  const Agent = require('../src/server/agent');
   for (const [question,kind,name] of [
     ['cho bạn A vay 50k','lend','bạn A'],
     ['Tôi cho bạn A vay 50.000','lend','bạn A'],
@@ -127,8 +127,8 @@ test('phân biệt người vay khi gõ lệnh cho vay', () => {
 });
 
 test('lệnh tiếng Việt tạo bản xem trước hợp lệ và không sửa trực tiếp sổ', () => {
-  const Agent = require('../agent');
-  const Wallet = require('../model');
+  const Agent = require('../src/server/agent');
+  const Wallet = require('../src/shared/model');
   let state = {version:2,demo:false,transactions:[],budgets:[],goals:[],recurring:[]};
   const today = '2026-12-20';
   const run = question => {

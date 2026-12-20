@@ -40,7 +40,7 @@ SLIDES = [
         'notes': 'Mở đầu: Ví Nhỏ giúp người dùng hiểu dòng tiền và chủ động kế hoạch tài chính. '
                  'Nhấp vào [Tên Nhóm] và [Danh sách Thành viên] để tự điền; hai ô là textbox chỉnh sửa được. '
                  'Các số liệu trên dashboard cách điệu là dữ liệu mô phỏng từ Wallet.seed(), không phải dữ liệu người thật.',
-        'source': 'index.html; model.js: seed()'
+        'source': 'src/client/index.html; src/shared/model.js: seed()'
     },
     {
         'title': 'Vấn đề & mục tiêu',
@@ -54,7 +54,7 @@ SLIDES = [
         'notes': 'Đối tượng mục tiêu là sinh viên và người mới đi làm. Đây là giả thuyết thiết kế, '
                  'chưa phải kết quả khảo sát. Nêu một tình huống cụ thể: nhiều khoản nhỏ khiến khó nhận ra '
                  'danh mục nào vượt kế hoạch. Mục tiêu của sản phẩm là biến dữ liệu đã ghi thành hành động quản lý.',
-        'source': 'app.js: metrics(), budgetRows(), goalCards(); model.js: summary()'
+        'source': 'src/client/app.js: metrics(), budgetRows(), goalCards(); src/shared/model.js: summary()'
     },
     {
         'title': 'Kiến trúc & công nghệ',
@@ -70,7 +70,7 @@ SLIDES = [
                  'Không có thư viện runtime bên ngoài. Playwright là devDependency cho kiểm thử trình duyệt. '
                  'JSON và cookie phiên kết nối browser với server; truy vấn DB dùng prepared statements. '
                  'Node.js yêu cầu từ 22.15; node:sqlite có thể in cảnh báo experimental ở Node 22.',
-        'source': 'package.json; index.html; api.js; server.js; model.js'
+        'source': 'package.json; src/client/index.html; src/client/api.js; src/server/http.js; src/shared/model.js'
     },
     {
         'title': 'Ghi nhận nhanh. Kiểm soát chi tiêu.',
@@ -85,7 +85,7 @@ SLIDES = [
                  '1.800.000 VND, nên số chi thành 1.860.000 VND, mức dùng 103%, vượt 60.000 VND. '
                  'Ảnh chụp được tạo từ tài khoản mô phỏng trong SQLite in-memory, không sửa dữ liệu cá nhân. '
                  'Có thể thay ảnh bằng ảnh demo của nhóm; giữ vùng cảnh báo trong khung hình.',
-        'source': 'app.js: transactionDialog(), renderTable(), budgetRows(); model.js: budgetStatus()'
+        'source': 'src/client/app.js: transactionDialog(), renderTable(), budgetRows(); src/shared/model.js: budgetStatus()'
     },
     {
         'title': 'Tích lũy có đích. Quyết định có dữ liệu.',
@@ -101,7 +101,7 @@ SLIDES = [
                  'Phiên bản hiện tại dự báo bằng quy tắc: tách chi cố định, ngoại suy chi linh hoạt, '
                  'đối chiếu lịch sử khi có dữ liệu; không dùng AI/ML. '
                  'Có thể thay ảnh bằng mục tiêu của nhóm và biểu đồ của tháng demo.',
-        'source': 'app.js: goalCards(), cashflowChart(), forecastBox(); model.js: goalProgress(), forecast()'
+        'source': 'src/client/app.js: goalCards(), cashflowChart(), forecastBox(); src/shared/model.js: goalProgress(), forecast()'
     },
     {
         'title': 'Nhiều tab cùng sửa, dữ liệu vẫn nhất quán.',
@@ -118,7 +118,7 @@ SLIDES = [
                  'và yêu cầu người dùng thực hiện lại thao tác. '
                  'Đây là chống lost update, không phải tự động merge. '
                  'Logic nằm trong replaceWallet() với BEGIN IMMEDIATE/ROLLBACK/COMMIT và commit() ở client.',
-        'source': 'server.js: replaceWallet(); app.js: commit(); server.test.js'
+        'source': 'src/server/http.js: replaceWallet(); src/client/app.js: commit(); tests/server.test.js'
     },
     {
         'title': 'Hướng phát triển tiếp theo',
@@ -134,7 +134,7 @@ SLIDES = [
                  'Tích hợp ngân hàng cần sự đồng ý, đối tác và đánh giá pháp lý/bảo mật. '
                  'Chỉ thử AI/ML khi có dữ liệu hợp pháp và cách so sánh với baseline hiện tại. '
                  'Kết thúc: ưu tiên độ tin cậy và giá trị người dùng trước khi mở rộng công nghệ.',
-        'source': 'docs/report.md: Future Work; giới hạn thực tế trong app.js'
+        'source': 'docs/report.md: Future Work; giới hạn thực tế trong src/client/app.js'
     },
 ]
 

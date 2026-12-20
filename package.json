@@ -10,7 +10,7 @@
     "mail:check": "node --env-file-if-exists=.env scripts/check-mail.cjs",
     "db:backup": "node --env-file-if-exists=.env scripts/wallet-backup.cjs backup",
     "db:restore": "node scripts/wallet-backup.cjs restore",
-    "test": "node --test model.test.js server.test.js auth.test.js mailer.test.js tests/casso-check.test.cjs tests/wallet-backup.test.cjs tests/assistant.test.cjs",
+    "test": "node --test \"tests/*.test.js\" \"tests/*.test.cjs\"",
     "test:e2e": "playwright test"
   },
   "engines": {
