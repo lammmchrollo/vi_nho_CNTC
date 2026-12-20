@@ -7,7 +7,10 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const {DatabaseSync} = require('node:sqlite');
 const Wallet = require('./model');
+const Finance = require('./finance');
+const Agent = require('./agent');
 const {createMailer} = require('./mailer');
+const {QUESTION_LIMIT, createFinancialAssistant, previousMonth, answerQuestion} = require('./assistant');
 const {CassoError, readCasso, numericId} = require('./casso');
 const {
   AuthError, PASSWORD_COST, normalizeEmail, validateNewPassword, validateLoginPassword,
@@ -32,6 +35,9 @@ const STATIC_FILES = new Map([
   ['/', ['index.html', 'text/html; charset=utf-8']],
   ['/index.html', ['index.html', 'text/html; charset=utf-8']],
   ['/app.js', ['app.js', 'text/javascript; charset=utf-8']],
+  ['/finance.js', ['finance.js', 'text/javascript; charset=utf-8']],
+  ['/voice.js', ['voice.js', 'text/javascript; charset=utf-8']],
+  ['/planning.js', ['planning.js', 'text/javascript; charset=utf-8']],
   ['/model.js', ['model.js', 'text/javascript; charset=utf-8']],
   ['/api.js', ['api.js', 'text/javascript; charset=utf-8']],
   ['/icons.js', ['icons.js', 'text/javascript; charset=utf-8']],
@@ -54,7 +60,7 @@ const SECURITY_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
   'Referrer-Policy': 'no-referrer',
   'X-Frame-Options': 'DENY',
-  'Permissions-Policy': 'camera=(), microphone=(), geolocation=()'
+  'Permissions-Policy': 'camera=(), microphone=(self), geolocation=()'
 };
 
 const DOCS_CSP = "default-src 'none'; style-src 'self'; script-src 'self'; img-src 'self' data:; font-src 'self'; connect-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
@@ -183,6 +189,10 @@ function createSchema(db) {
     );
     ${transactionTable('transactions')}
     CREATE INDEX IF NOT EXISTS transactions_user_date ON "transactions"(user_id, date);
+    CREATE TABLE IF NOT EXISTS finance_books (
+      user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      payload TEXT NOT NULL
+    );
     CREATE TABLE IF NOT EXISTS bank_imports (
       user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
       transaction_id TEXT NOT NULL,
@@ -264,6 +274,7 @@ function trustedProxy(req, proxy) {
 }
 
 function requestIsSecure(req, proxy) {
+  if (proxy.publicDomain && req.headers.host?.toLowerCase() === proxy.publicDomain) return true;
   if (req.socket.encrypted) return true;
   return trustedProxy(req, proxy) && String(req.headers['x-forwarded-proto'] ?? '').split(',', 1)[0].trim() === 'https';
 }
@@ -374,17 +385,28 @@ function sendError(res, error) {
   sendJson(res, status, payload);
 }
 
+function walletGoals(db, userId) {
+  return db.prepare('SELECT id, name, target, saved, deadline FROM goals WHERE user_id = ? ORDER BY rowid').all(userId);
+}
+
+function financeBook(db, userId) {
+  const record = db.prepare('SELECT payload FROM finance_books WHERE user_id = ?').get(userId);
+  return record ? JSON.parse(record.payload) : null;
+}
+
 function databaseState(db, userId) {
+  const finance = financeBook(db, userId);
   const meta = db.prepare('SELECT revision, demo FROM wallet_meta WHERE user_id = ?').get(userId);
   if (!meta) throw new HttpError(500, 'wallet_missing', 'Không tìm thấy dữ liệu ví.');
   return {
     state: {
       version: 2,
       demo: Boolean(meta.demo),
+      ...(finance ? {finance} : {}),
       transactions: db.prepare('SELECT id, type, category, amount, date, note, source FROM "transactions" WHERE user_id = ? ORDER BY rowid')
         .all(userId).map(row => ({...row, source: Wallet.transactionSource(row)})),
       budgets: db.prepare('SELECT month, category, cap FROM budgets WHERE user_id = ? ORDER BY rowid').all(userId),
-      goals: db.prepare('SELECT id, name, target, saved, deadline FROM goals WHERE user_id = ? ORDER BY rowid').all(userId),
+      goals: walletGoals(db, userId),
       recurring: db.prepare('SELECT id, type, category, amount, note, day, start_month AS startMonth, end_month AS endMonth, active FROM recurring WHERE user_id = ? ORDER BY rowid')
         .all(userId).map(row => ({...row, active: Boolean(row.active), ...(row.endMonth === null ? {endMonth: undefined} : {})}))
         .map(row => {
@@ -396,7 +418,21 @@ function databaseState(db, userId) {
   };
 }
 
+function assistantWallet(db, userId, month, topic) {
+  if (['health','balance','debt','scenario','reduce','plan'].includes(topic)) return databaseState(db,userId).state;
+  if (topic === 'goals') return {goals: walletGoals(db, userId)};
+  const firstMonth = previousMonth(month) ?? month;
+  return {
+    transactions: db.prepare(`SELECT type, category, amount, date FROM "transactions"
+      WHERE user_id = ? AND date BETWEEN ? AND ?`).all(userId, firstMonth + '-01', month + '-31'),
+    budgets: db.prepare('SELECT month, category, cap FROM budgets WHERE user_id = ? AND month = ?').all(userId, month)
+  };
+}
+
 function insertStateRows(db, userId, state) {
+  if (state.finance) {
+    db.prepare('INSERT INTO finance_books (user_id, payload) VALUES (?, ?)').run(userId, JSON.stringify(state.finance));
+  }
   const tx = db.prepare(INSERT_TRANSACTION);
   const bank = db.prepare('INSERT OR IGNORE INTO bank_imports (user_id, transaction_id) VALUES (?, ?)');
   const budget = db.prepare('INSERT INTO budgets (user_id, month, category, cap) VALUES (?, ?, ?, ?)');
@@ -441,15 +477,15 @@ function updateWallet(db, userId, expectedRevision, createdAt, action, change, m
   }
 }
 
-function replaceWallet(db, userId, state, expectedRevision, createdAt) {
-  return updateWallet(db, userId, expectedRevision, createdAt, 'state_update', () => {
-    for (const table of ['transactions', 'budgets', 'goals', 'recurring']) {
+function replaceWallet(db, userId, state, expectedRevision, createdAt, action = 'state_update', maxBytes) {
+  return updateWallet(db, userId, expectedRevision, createdAt, action, () => {
+    for (const table of ['transactions', 'budgets', 'goals', 'recurring', 'finance_books']) {
       db.prepare(`DELETE FROM "${table}" WHERE user_id = ?`).run(userId);
     }
     insertStateRows(db, userId, state);
     db.prepare('UPDATE wallet_meta SET demo = ? WHERE user_id = ?').run(state.demo ? 1 : 0, userId);
     return state;
-  });
+  },maxBytes);
 }
 
 function assertRevision(body) {
@@ -464,6 +500,14 @@ function saveTransaction(db, userId, method, body, createdAt, maxStateBytes) {
       throw new HttpError(400, 'invalid_transaction', 'Mã giao dịch không hợp lệ.');
     }
     return updateWallet(db, userId, body.revision, createdAt, 'transaction_deleted', () => {
+      const book = financeBook(db, userId);
+      if (book) {
+        if (book.history.some(event => event.tx === body.id) || book.payments.some(p => p.tx === body.id)) {
+          throw new HttpError(409, 'linked_transaction', 'Giao dịch đã gắn với quỹ hoặc công nợ.');
+        }
+        book.assignments = book.assignments.filter(item => item.tx !== body.id);
+        db.prepare('UPDATE finance_books SET payload = ? WHERE user_id = ?').run(JSON.stringify(book), userId);
+      }
       const {changes} = db.prepare('DELETE FROM "transactions" WHERE user_id = ? AND id = ?').run(userId, body.id);
       if (!changes) throw new HttpError(404, 'transaction_not_found', 'Không tìm thấy giao dịch.');
     });
@@ -485,6 +529,10 @@ function saveTransaction(db, userId, method, body, createdAt, maxStateBytes) {
   }
 
   return updateWallet(db, userId, body.revision, createdAt, 'transaction_updated', () => {
+    const book = financeBook(db, userId);
+    if (book && (book.history.some(event => event.tx === row.id) || book.payments.some(p => p.tx === row.id))) {
+      throw new HttpError(409, 'linked_transaction', 'Giao dịch đã gắn với quỹ hoặc công nợ.');
+    }
     const {changes} = db.prepare('UPDATE "transactions" SET type = ?, category = ?, amount = ?, date = ?, note = ? WHERE user_id = ? AND id = ?')
       .run(row.type, row.category, row.amount, row.date, row.note, userId, row.id);
     if (!changes) throw new HttpError(404, 'transaction_not_found', 'Không tìm thấy giao dịch.');
@@ -541,6 +589,7 @@ function createApp(options = {}) {
   const mailer = options.mailer ?? createServerMailer(options.mailEnv ?? process.env);
   const dbPath = options.dbPath ?? process.env.VN_DB_PATH ?? path.join(__dirname, 'data', 'vinho.sqlite');
   const now = options.now ?? Date.now;
+  const assistant = createFinancialAssistant({env: options.assistantEnv, fetcher: options.assistantFetch, now});
   const maxBodyBytes = options.maxBodyBytes ?? MAX_BODY_BYTES;
   const authRateLimit = options.authRateLimit ?? AUTH_RATE_LIMIT;
   const authWindowMs = options.authWindowMs ?? AUTH_WINDOW_MS;
@@ -549,7 +598,13 @@ function createApp(options = {}) {
   const allowedHosts = (options.allowedHosts ?? String(process.env.ALLOWED_HOSTS ?? '').split(','))
     .map(host => String(host).trim().toLowerCase()).filter(Boolean);
   const demoTtlMs = options.demoTtlMs ?? DEMO_TTL_MS;
+  const publicDomain = (options.publicDomain ?? process.env.RAILWAY_PUBLIC_DOMAIN ?? '').trim().toLowerCase();
+  if (publicDomain) {
+    if (!/^[a-z0-9.-]+$/.test(publicDomain)) throw new Error('Invalid public domain');
+    allowedHosts.push(publicDomain, 'healthcheck.railway.app');
+  }
   const proxy = {
+    publicDomain,
     enabled: options.trustProxy ?? process.env.TRUST_PROXY === '1',
     addresses: new Set((options.trustedProxyIps ?? String(process.env.TRUSTED_PROXY_IPS ?? '127.0.0.1,::1,::ffff:127.0.0.1').split(','))
       .map(value => String(value).trim()).filter(Boolean))
@@ -563,6 +618,7 @@ function createApp(options = {}) {
   const bankEnv = options.cassoEnv ?? process.env;
   const bankAccount = numericId(bankEnv.CASSO_ACCOUNT_ID?.trim());
   const bankOwner = bankEnv.CASSO_OWNER_ID?.trim();
+  const invitations = new Map();
   const bankConfigured = Boolean(bankAccount && bankOwner && bankEnv.CASSO_APP_ID?.trim() && bankEnv.CASSO_APP_SECRET?.trim());
   const bankBackground = bankConfigured && bankEnv.CASSO_BACKGROUND === '1';
   const bankPreviews = new Map();
@@ -607,7 +663,8 @@ function createApp(options = {}) {
 
   function createSession(res, userId, req) {
     const token = crypto.randomBytes(32).toString('base64url');
-    const expiresAt = now() + SESSION_TTL_MS;
+    const expiresAt = now() + (db.prepare('SELECT is_demo FROM users WHERE id=?').get(userId)?.is_demo
+      ? Math.min(demoTtlMs, SESSION_TTL_MS) : SESSION_TTL_MS);
     db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(now());
     db.prepare('INSERT INTO sessions (id_hash, user_id, expires_at, created_at) VALUES (?, ?, ?, ?)')
       .run(tokenHash(token), userId, expiresAt, nowIso(now));
@@ -647,7 +704,9 @@ function createApp(options = {}) {
 
   function clientUser(row) {
     const user = publicUser(row);
+    if (user.id === bankOwner && !user.isDemo) user.canInvite = true;
     if (canUseBank(user)) user.bankEnabled = true;
+    if (assistant.enabled && !user.isDemo) user.assistantAiEnabled = true;
     return user;
   }
 
@@ -758,8 +817,9 @@ function createApp(options = {}) {
     const sample = await readBank(days);
     requireBankOwner(req);
     const sessionHash = requestSessionHash(req);
-    const pending = availableBankRows(db, user.id, sample.candidates);
+    const pending = availableBankRows(db, user.id, sample.candidates).map(row => ({...row}));
     const wallet = databaseState(db, user.id);
+    for (const row of pending) row.category = Finance.suggest(row, wallet.state.transactions);
     const comparable = new Set(wallet.state.transactions.filter(row => row.source !== 'demo').map(financialKey));
     const previewId = crypto.randomUUID();
     const current = now();
@@ -787,7 +847,13 @@ function createApp(options = {}) {
     const selected = new Set(body.ids);
     const rows = preview.rows.filter(row => selected.has(row.id));
     if (rows.length !== selected.size) throw new HttpError(400, 'bank_invalid_selection', 'Danh sách giao dịch hiện đã thay đổi.');
-    return rows;
+    return rows.map(row => {
+      const category = body.categories?.[row.id] ?? row.category;
+      if (!(row.type === 'in' ? Wallet.income : Wallet.expenses).includes(category)) {
+        throw new HttpError(400, 'invalid_category', 'Danh mục MB không hợp lệ.');
+      }
+      return {...row, category};
+    });
   }
 
   function insertUserWithWallet({id = crypto.randomUUID(), name, email, record, state, action, emailVerified = false, isDemo = false}) {
@@ -866,6 +932,79 @@ function createApp(options = {}) {
       if (error?.code === 'ENOENT') throw new HttpError(404, 'not_found', 'Không tìm thấy tài nguyên.');
       throw error;
     }
+  }
+
+  const commands = new Map();
+  function rememberCommand(req, record) {
+    const key = requestSessionHash(req);
+    for (const [id, item] of commands) if (item.expires <= now()) commands.delete(id);
+    commands.delete(key);
+    if (commands.size >= 24) commands.delete(commands.keys().next().value);
+    const token = crypto.randomUUID();
+    commands.set(key, {...record, token, expires:now()+300000});
+    return token;
+  }
+
+  function commandFor(req, token) {
+    const item = commands.get(requestSessionHash(req));
+    if (!item || item.token !== token || item.expires <= now()) {
+      throw new HttpError(409,'command_expired','Yêu cầu đã hết hạn hoặc đã được xử lý. Hãy gửi lại câu lệnh.');
+    }
+    return item;
+  }
+
+  function draftReply(req, body, user, intent, question, mode) {
+    const previous = body.context ? commandFor(req,body.context) : null;
+    const {state,revision} = databaseState(db,user.id);
+    if (previous && (!previous.waiting || previous.month !== body.month || previous.revision !== revision)) {
+      throw new HttpError(409,'stale_draft','Sổ đã thay đổi. Hãy gửi lại yêu cầu.');
+    }
+    const today = Wallet.localDate(new Date(now()));
+    const draft = previous?.draft ?? Agent.start(intent.kind,question,today,state);
+    const result = Agent.prepare(state,draft,today,body.month,question,body.choice);
+    const response = {month:body.month,mode,message:result.message,facts:[]};
+    if (result.next || draft.waiting) {
+      const record = {revision,month:body.month,draft,waiting:Boolean(draft.waiting),destructive:!!result.destructive};
+      if (result.next) record.state = normalizeState(result.next);
+      response.token = rememberCommand(req,record);
+      response.waiting = record.waiting;
+      response.choices = result.choices;
+      response.destructive = record.destructive;
+      response.passwordRequired = record.destructive && !user.isDemo;
+    }
+    return response;
+  }
+
+  async function handleCommand(req,res,action) {
+    assertSameOrigin(req,proxy);
+    assertJsonRequest(req);
+    requireUser(req);
+    const body = await readJson(req,4096);
+    const user = requireUser(req);
+    const item = commandFor(req,body?.token);
+    if (action === 'cancel') {
+      commands.delete(requestSessionHash(req));
+      return sendJson(res,200,{ok:true});
+    }
+    if (!item.state || Boolean(item.undo) !== (action === 'undo')) {
+      throw new HttpError(400,'invalid_command','Thao tác chưa sẵn sàng.');
+    }
+    if (item.destructive && !user.isDemo) {
+      consumeAuthAttempt(req);
+      const credentials = passwordUser(user.id);
+      if (typeof body.password !== 'string' || !body.password ||
+          !await verifyPassword(body.password,credentials.password_salt,credentials.password_hash,credentials.password_cost)) {
+        throw new HttpError(403,'invalid_password','Mật khẩu hiện tại chưa đúng.');
+      }
+      requireUser(req);
+      commandFor(req,body.token);
+    }
+    const before = databaseState(db,user.id);
+    const result = replaceWallet(db,user.id,item.state,item.revision,nowIso(now),
+      item.undo ? 'assistant_undo' : 'assistant_' + item.draft.kind,maxBodyBytes);
+    commands.delete(requestSessionHash(req));
+    if (!item.undo) result.undoToken = rememberCommand(req,{undo:true,state:before.state,revision:result.revision});
+    return sendJson(res,200,result);
   }
 
   async function route(req, res) {
@@ -956,6 +1095,49 @@ function createApp(options = {}) {
       createSession(res, row.id, req);
       audit(row.id, 'login');
       return sendJson(res, 200, {user: clientUser(row), ...databaseState(db, row.id)});
+    }
+
+    if (req.method === 'POST' && pathname === '/api/team/invite') {
+      assertSameOrigin(req,proxy);
+      assertJsonRequest(req);
+      consumeAuthAttempt(req);
+      const body = await readJson(req,4096);
+      const owner = requireUser(req);
+      if (owner.isDemo || owner.id !== bankOwner) throw new HttpError(403,'owner_only','Chỉ chủ sổ được cấp mã.');
+      const credentials = passwordUser(owner.id);
+      if (typeof body?.password !== 'string' || !body.password ||
+          !await verifyPassword(body.password,credentials.password_salt,credentials.password_hash,credentials.password_cost)) {
+        throw new HttpError(403,'invalid_password','Mật khẩu chưa đúng.');
+      }
+      requireUser(req);
+      const code = crypto.randomBytes(18).toString('base64url');
+      for (const [key,item] of invitations) if (item.until <= now()) invitations.delete(key);
+      if (invitations.size >= 20) throw new HttpError(429,'invite_limit','Đã có 20 mã đang chờ sử dụng.');
+      invitations.set(tokenHash(code),{until:now()+600000,session:requestSessionHash(req),
+        revision:databaseState(db,owner.id).revision});
+      return sendJson(res,201,{code});
+    }
+
+    if (req.method === 'POST' && pathname === '/api/team/join') {
+      assertSameOrigin(req,proxy);
+      assertJsonRequest(req);
+      consumeAuthAttempt(req);
+      const body = await readJson(req,4096);
+      const key = tokenHash(typeof body?.code === 'string' ? body.code.trim() : '');
+      const invite = invitations.get(key);
+      invitations.delete(key);
+      if (!invite || invite.until <= now() || !db.prepare('SELECT 1 FROM sessions WHERE user_id=? AND id_hash=? AND expires_at>?')
+        .get(bankOwner,invite.session,now())) throw new HttpError(403,'invalid_invite','Mã không hợp lệ hoặc đã hết hạn.');
+      const snapshot = databaseState(db,bankOwner);
+      if (snapshot.revision !== invite.revision) throw new HttpError(409,'changed','Sổ đã thay đổi. Hãy xin mã mới.');
+      purgeDemoUsers();
+      const user = await createUserWithWallet({
+        name:'Bản thử của nhóm',email:'team-'+crypto.randomUUID()+'@local.invalid',
+        password:crypto.randomBytes(32).toString('base64url'),
+        state:{...snapshot.state,demo:true},action:'demo',emailVerified:true,isDemo:true
+      });
+      createSession(res,user.id,req);
+      return sendJson(res,201,{user:clientUser(user),...databaseState(db,user.id)});
     }
 
     if (req.method === 'POST' && pathname === '/api/demo') {
@@ -1161,11 +1343,39 @@ function createApp(options = {}) {
       return sendJson(res, 200, databaseState(db, user.id));
     }
 
+    if (req.method === 'POST' && ['/api/assistant/confirm','/api/assistant/cancel','/api/assistant/undo'].includes(pathname)) {
+      return handleCommand(req,res,pathname.split('/').pop());
+    }
+
+    if (req.method === 'POST' && pathname === '/api/assistant/ask') {
+      assertSameOrigin(req, proxy);
+      assertJsonRequest(req);
+      requireUser(req);
+      const body = await readJson(req, Math.min(maxBodyBytes, 4 * 1024));
+      if (!Wallet.validMonth(body?.month) || typeof body?.question !== 'string' ||
+          (body.useAi !== undefined && typeof body.useAi !== 'boolean')) {
+        throw new HttpError(400, 'invalid_assistant_request', 'Chọn tháng và nhập câu hỏi hợp lệ.');
+      }
+      const question = body.question.trim();
+      if (!question || question.length > QUESTION_LIMIT) {
+        throw new HttpError(400, 'invalid_assistant_question', `Nhập câu hỏi từ 1 đến ${QUESTION_LIMIT} ký tự.`);
+      }
+      const user = requireUser(req);
+      const intent = Agent.detect(question);
+      if (body.context || intent?.kind) return sendJson(res,200,draftReply(req,body,user,intent,question,'local'));
+      if (intent?.page) return sendJson(res,200,{page:intent.page,message:'Đang mở trang.',facts:[],mode:'local'});
+      const selection = await assistant.interpret(question, body.useAi && !user.isDemo ? user.id : undefined);
+      requireUser(req);
+      if (selection.kind) return sendJson(res,200,draftReply(req,body,user,selection,question,'ai'));
+      const wallet = assistantWallet(db, user.id, body.month, selection.topic);
+      return sendJson(res, 200, answerQuestion(wallet, body.month, selection, Wallet.localDate(new Date(now()))));
+    }
+
     if (req.method === 'POST' && ['/api/bank/status', '/api/bank/preview', '/api/bank/import'].includes(pathname)) {
       assertSameOrigin(req, proxy);
       assertJsonRequest(req);
       requireBankOwner(req);
-      const body = await readJson(req, Math.min(maxBodyBytes, 32 * 1024));
+      const body = await readJson(req, Math.min(maxBodyBytes, 64 * 1024));
       const user = requireBankOwner(req);
       if (pathname.endsWith('/status')) {
         return sendJson(res, 200, await bankStatus(req, user, body?.refresh === true));
@@ -1240,6 +1450,10 @@ function createApp(options = {}) {
 module.exports = {createApp};
 
 if (require.main === module) {
+  if (process.env.RAILWAY_PROJECT_ID && (!process.env.RAILWAY_PUBLIC_DOMAIN ||
+      process.env.RAILWAY_VOLUME_MOUNT_PATH !== '/data' || process.env.VN_DB_PATH !== '/data/vinho.sqlite')) {
+    throw new Error('Railway requires a public domain and a persistent /data volume for /data/vinho.sqlite.');
+  }
   const port = Number(process.env.PORT ?? 3000);
   if (!Number.isSafeInteger(port) || port < 1 || port > 65535) {
     process.stderr.write('PORT must be an integer between 1 and 65535.\n');

@@ -129,6 +129,31 @@ test('seed và applyRecurring không ghi trùng lương, tiền phòng đã có'
   assert.equal(Wallet.applyRecurring(manual, '2026-12').added.length, 1);
 });
 
+test('số dư loại thu chưa nhận, giao dịch tương lai và giữ nguyên khi chuyển ví', () => {
+  const Finance = require('./finance');
+  const state = emptyState();
+  state.finance = Finance.ledger(state);
+  state.finance.accounts[0].opening = 300000;
+  state.finance.transfers.push({date:'2026-12-20',from:'cash',to:'mb',amount:120000});
+  state.transactions.push({id:'future',date:'2026-12-25',type:'in',amount:1000000,category:'Lương',note:''});
+  state.recurring.push({id:'r',type:'in',category:'Trợ cấp',amount:4000000,note:'',startMonth:'2026-12',day:22,active:true});
+  const result = Wallet.safeToSpend(state,'2026-12','2026-12-20');
+  assert.equal(result.available,300000);
+  assert.equal(result.projected,4300000);
+  assert.equal(result.perDay,25000);
+  assert.equal(Finance.snapshot(state,'2026-12-20').balances.get('mb'),120000);
+  state.finance.transfers[0].to = 'cash';
+  assert.throws(() => Wallet.validateState(state));
+});
+
+test('ưu tiên danh mục MB đã xác nhận trong cùng sổ', () => {
+  const Finance = require('./finance');
+  const row = {type:'out',note:'GRAB BIKE 123'};
+  assert.equal(Finance.suggest(row,[]),'Di chuyển');
+  assert.equal(Finance.suggest(row,[{...row,source:'mb',category:'Khác'}]),'Khác');
+  assert.equal(Finance.suggest({type:'in',note:'LƯƠNG THÁNG 12'},[]),'Lương');
+});
+
 test('safeToSpend trừ khoản cố định chưa ghi và phần dành cho mục tiêu', () => {
   const state = {version: 2, demo: false, budgets: [],
     transactions: [{id: 'in', type: 'in', category: 'Trợ cấp', amount: 5000000, date: '2026-11-01', note: ''},

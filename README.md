@@ -5,11 +5,15 @@
 ## Tính năng chính
 
 - Ghi thu/chi, có **nhập nhanh** kiểu ghi chú: `ăn trưa 35k`, `grab 50k hôm qua`, `+3tr lương`, `3/11 sách 120.000`.
-- **Hôm nay bạn có thể chi**: thu − chi − khoản cố định sắp tới − phần dành cho mục tiêu, chia cho số ngày còn lại.
+- **Ví của tôi** quản lý số dư đầu kỳ, chuyển nội bộ và tài sản ròng. Số dư đầu kỳ là số tiền trước giao dịch đầu tiên. Sổ cũ mặc định đưa giao dịch MB vào ví MB, các giao dịch khác vào Tiền mặt. Đối chiếu số dư từng ví sau khi nâng cấp.
+- **Hôm nay bạn có thể chi** lấy số dư theo sổ đến hôm nay, trừ tiền đã dành riêng, chi cố định chưa ghi, phần cần tích lũy và gốc nợ đến hạn trong tháng, rồi chia cho số ngày còn lại. Thu nhập dự kiến được trình bày riêng.
+- **Vay & cho vay** theo dõi tiền gốc, lãi và lịch sử trả nợ. Khi nhập nợ có sẵn, chỉ chọn biến động ví nếu số dư chưa bao gồm khoản vay. Với chuyển nội bộ và trả nợ, tránh nhập cùng khoản thêm lần nữa từ MB.
+- **Trợ lý tài chính** hỗ trợ điểm sức khỏe nội bộ, công nợ, số dư và mô phỏng mua sắm. Nút chuông tổng hợp cảnh báo trong ứng dụng.
 - Ngân sách theo danh mục (cảnh báo từ 80%), sao chép ngân sách từ tháng trước.
-- Mục tiêu tiết kiệm với số tiền cần dành mỗi tháng.
+- Mục tiêu tiết kiệm có lịch sử thay đổi, ghi chi từ quỹ, gắn khoản chi hiện có hoặc trả gốc vay.
 - Giao dịch định kỳ, không bao giờ ghi trùng (kể cả khi bạn đã tự nhập khoản đó).
 - Báo cáo 6 tháng, cơ cấu chi, **dự báo cuối tháng tách khoản cố định và chi linh hoạt**, cảnh báo danh mục chi cao bất thường.
+- Chatbox trong **Báo cáo** trả lời câu hỏi về thu chi, danh mục, so sánh chi tiêu, ngân sách và mục tiêu tiết kiệm.
 - Xuất CSV, sao lưu/khôi phục JSON, hồ sơ cá nhân, đăng ký/xác minh email bằng OTP, đặt lại hoặc đổi mật khẩu, xóa tài khoản. Sổ demo tự xóa sau 24 giờ.
 
 ## Chạy ứng dụng
@@ -28,6 +32,43 @@ Mở http://127.0.0.1:3000. Trên Windows có thể bấm đúp `start.cmd`.
 Gửi OTP qua Gmail/Google Workspace: làm theo [hướng dẫn Gmail](docs/GMAIL_SETUP.md), tự điền App Password vào `.env`. Quy tắc OTP, API và phiên được mô tả trong [tài liệu xác thực](docs/security-auth.md).
 
 Không mở trực tiếp `index.html` và không dùng `python -m http.server`: ứng dụng cần API của `server.js` để đăng nhập và lưu dữ liệu.
+
+## Triển khai bản web 1.0
+
+Phiên bản web 1.0 dùng mã nguồn Ví Nhỏ 2.5.0. Trên Windows, chạy `./scripts/package-cloud.ps1` để tạo thư mục và ZIP trong `submission/`. Chỉ dùng thư mục đã đóng gói hoặc nhánh mã nguồn đã kiểm tra khi triển khai. Gói này chứa 20 tệp, không kèm database, tài liệu, ảnh, tệp cấu hình cá nhân hay lịch sử Git.
+
+1. Trên Railway, tạo dịch vụ riêng, tạo miền HTTPS và gắn volume tại `/data`. Chạy một bản ứng dụng. Dockerfile đặt `VN_DB_PATH=/data/vinho.sqlite`. Đặt `AUTH_OTP_SECRET` ngẫu nhiên riêng cho production, tối thiểu 32 byte. Không dùng khóa đã lộ.
+2. Chạy `npm.cmd run db:owner` tại máy có sổ gốc và `CASSO_OWNER_ID` hợp lệ. Tệp SQLite trong `data/private/` chứa thông tin cá nhân, thông tin xác thực đã băm, lịch sử và dấu chống nhập trùng MB của chính chủ. Phiên đăng nhập, mã OTP và tài khoản khác bị loại khỏi bản sao.
+3. Trước khi mở cho người dùng, chuyển tệp qua kênh quản trị riêng vào volume trống với tên `/data/vinho.sqlite`. Dừng ứng dụng trước khi khôi phục. Không ghi đè database đã có dữ liệu. Các lần cập nhật sau chỉ triển khai mã, giữ nguyên volume. Chọn một nơi ghi sổ chính vì dữ liệu local và cloud không tự hợp nhất.
+4. Cấu hình `CASSO_OWNER_ID` bằng đúng mã chủ sổ đã chuyển. Chỉ bật MB khi đã đặt riêng `CASSO_APP_ID`, `CASSO_APP_SECRET` mới và `CASSO_ACCOUNT_ID` trong phần biến môi trường của máy chủ. Chỉ cấp quyền đọc. Không cho người thử quyền quản trị Railway. Đăng nhập bằng tài khoản cũ, kiểm tra số liệu, thử `/health` và xác nhận dữ liệu còn nguyên sau lần khởi động lại.
+5. Gmail SMTP cần [gói Railway có hỗ trợ SMTP](https://docs.railway.com/networking/outbound-networking). Khi chưa cấu hình mail, tài khoản cũ vẫn đăng nhập được và nhóm có thể thử bằng mã mời. Đăng ký và khôi phục mật khẩu cần dịch vụ gửi OTP.
+
+### Thử sổ cùng nhóm
+
+Chủ sổ mở **Hồ sơ & bảo mật → Chia sẻ sổ cho nhóm**, nhập mật khẩu và tạo một mã cho mỗi người. Gửi mã riêng. Người nhận mở **Dùng mã thử sổ của nhóm** tại trang đăng nhập. Mã dùng một lần trong 10 phút, mất hiệu lực khi chủ sổ đăng xuất, sửa sổ hoặc máy chủ khởi động lại.
+
+Mỗi người có thể xem và xuất toàn bộ dữ liệu tài chính đã ghi, kể cả ghi chú, giao dịch MB và công nợ. Họ thử chỉnh sửa trên bản sao riêng tối đa 24 giờ. Thay đổi không đồng bộ về sổ gốc. Mã không cấp quyền đọc giao dịch mới ở Casso. Tệp người nhận đã tải về vẫn tồn tại sau khi phiên kết thúc.
+
+## Trợ lý tài chính
+
+Mở **Trợ lý tài chính**, chọn tháng rồi bấm một câu hỏi gợi ý hoặc nhập câu hỏi tiếng Việt. Trợ lý dùng giao dịch đã ghi, gồm cả giao dịch MB đã duyệt, và hạn mức của tài khoản đang đăng nhập. Mỗi câu trả lời có số liệu để đối chiếu với Báo cáo.
+
+Hỏi **Tôi có mục tiêu tiết kiệm nào?** để xem tiến độ hiện tại của các mục tiêu đã tạo trong sổ. Trợ lý xem trước tối đa bốn mục tiêu và cho mở danh sách đầy đủ ở mục **Mục tiêu tiết kiệm**.
+
+Chatbox mặc định phân tích tại chỗ bằng các quy tắc của Ví Nhỏ, kể cả trong sổ demo. Để bật AI cho sổ cá nhân, đặt `OPENAI_API_KEY` trong `.env` trên máy chủ, khởi động lại ứng dụng và chọn **Dùng GPT-6 Luna để hiểu câu hỏi**. Ví Nhỏ gửi câu hỏi đã che email, số, liên kết và chuỗi giống khóa API tới OpenAI với `store: false`. Các phép tính và dữ liệu sổ nằm trong Ví Nhỏ. [GPT-6 Luna](https://developers.openai.com/api/docs/models/gpt-6-luna)
+
+Khi API lỗi hoặc đạt hạn mức hỏi AI, chatbox dùng phân tích tại chỗ. Cuộc trò chuyện được giữ theo tháng trong tab đang dùng và xóa khi tải lại trang hoặc đăng xuất.
+
+### Ra lệnh bằng tiếng Việt
+
+Gõ lệnh hoặc chọn **Micro**, cấp quyền, kiểm tra lời vừa nhận rồi nhấn **Gửi**. Trình duyệt có thể chuyển âm thanh đến dịch vụ nhận dạng giọng nói. Tránh đọc mật khẩu, OTP hoặc thông tin nhạy cảm. Có thể bật **Đọc phản hồi** khi ở nơi riêng tư.
+
+- “Chuyển từ ví MB sang MoMo 50.000 đồng” chỉ ghi chuyển nội bộ giữa hai ví đã có trong sổ. Ví nguồn cần đủ số dư.
+- “Thêm tôi nợ bạn A một triệu đồng” rồi trả lời hạn trả và ví. Chọn **Đã bao gồm trong số dư** nếu đã ghi nhận tiền vay.
+- “Xóa nợ cũ của tôi đi” cho chọn khoản nợ và phân biệt tất toán với xóa bản ghi sai. Khoản có lịch sử thanh toán được giữ lại.
+- Thử “Chi ăn uống 50k tiền mặt”, “Đặt ngân sách ăn uống 2 triệu”, “Mở trang công nợ”.
+
+Kiểm tra bản xem trước rồi chọn **Xác nhận** hoặc **Hủy**. Xóa trên sổ cá nhân cần mật khẩu hiện tại. Chọn **Hoàn tác** ngay sau khi ghi nếu cần. Bản xem trước và quyền hoàn tác có hiệu lực tối đa 5 phút, bị thay thế bởi lệnh mới trong phiên và mất hiệu lực khi sổ thay đổi.
 
 ## Kiểm thử
 
@@ -141,7 +182,7 @@ Dừng phiên `npm.cmd start` trước khi chuyển sang Task Scheduler. Mở Po
 .\scripts\windows-service.ps1 Status
 ```
 
-Tác vụ **Vi Nho Local** chạy với quyền người dùng hiện tại, khởi động khi người dùng đăng nhập Windows và có thể thử khởi động lại ba lần nếu tiến trình lỗi. Dùng `.\scripts\windows-service.ps1 Stop` để dừng hoặc `.\scripts\windows-service.ps1 Remove` để bỏ tác vụ khởi động tự động. [Task Scheduler của Windows](https://learn.microsoft.com/en-us/powershell/module/scheduledtasks/new-scheduledtasksettingsset)
+Tác vụ **Vi Nho Local** chạy với quyền người dùng hiện tại và tự khởi động khi đăng nhập Windows. Lệnh `Install` tạo trình khởi chạy riêng để Ví Nhỏ chạy nền mà không mở terminal. Tác vụ có thể thử khởi động lại ba lần nếu tiến trình lỗi. Dùng `.\scripts\windows-service.ps1 Stop` để dừng hoặc `.\scripts\windows-service.ps1 Remove` để bỏ tác vụ khởi động tự động. [Task Scheduler của Windows](https://learn.microsoft.com/en-us/powershell/module/scheduledtasks/new-scheduledtasksettingsset)
 
 Chế độ local hoạt động khi máy Windows đang thức, có Internet và tiến trình máy chủ đang chạy. Muốn duy trì kiểm tra khi tắt máy cá nhân, chạy ứng dụng trên một máy chủ luôn bật với tệp SQLite trên ổ đĩa lưu lâu dài, theo cấu hình production và HTTPS ở mục **Triển khai lên máy chủ**.
 
@@ -167,7 +208,9 @@ Chạy `.\scripts\package-release.ps1` để tạo ZIP trong `submission`. Gói 
 - `index.html`, `style.css`: khung giao diện, responsive laptop và điện thoại.
 - `app.js`: điều hướng, form, biểu đồ, gọi API.
 - `api.js`: lớp gọi `/api/*`.
+- `finance.js` tính số dư, công nợ, điểm nội bộ và đề xuất danh mục MB. `planning.js` điều khiển giao diện ví, công nợ và sử dụng quỹ.
 - `model.js`: quy tắc tài chính thuần (kiểm tra dữ liệu, tổng hợp, ngân sách, dự báo, hạn mức chi mỗi ngày, cảnh báo bất thường, nhập nhanh).
+- `assistant.js`: nhận diện câu hỏi tiếng Việt và trả lời bằng số liệu của sổ theo tháng, với GPT-6 Luna tùy chọn.
 - `server.js`: HTTP server, xác thực/OTP, hồ sơ, SQLite, kiểm soát xung đột bằng revision.
 - `casso.js`: đọc tài khoản và giao dịch từ Casso Flow V3 phía máy chủ.
 - `mailer.js`: gửi OTP thật qua Nodemailer SMTP với TLS bắt buộc; không log OTP/secret.

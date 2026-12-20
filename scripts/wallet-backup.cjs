@@ -17,15 +17,27 @@ function walletTables(db) {
   return tables;
 }
 
-function prepareSnapshot(file) {
+function prepareSnapshot(file,ownerId) {
   const db = new DatabaseSync(file);
   try {
-    db.exec('PRAGMA trusted_schema = OFF; PRAGMA secure_delete = ON; BEGIN IMMEDIATE;');
+    db.exec('PRAGMA trusted_schema = OFF; PRAGMA foreign_keys = ON; PRAGMA secure_delete = ON; BEGIN IMMEDIATE;');
     const tables = walletTables(db);
     for (const table of temporaryAuthTables) {
       if (tables.has(table)) db.exec(`DELETE FROM "${table}"`);
     }
+    if (ownerId !== undefined) {
+      if (!ownerId || !db.prepare('SELECT 1 FROM users WHERE id=? AND is_demo=0').get(ownerId)) {
+        throw new Error('Không xác định được chủ sổ cá nhân.');
+      }
+      db.prepare('DELETE FROM users WHERE id<>?').run(ownerId);
+      for (const table of ['wallet_meta','transactions','finance_books','bank_imports','bank_monitor','budgets','goals','recurring','audit']) {
+        if (tables.has(table) && db.prepare('SELECT 1 FROM "' + table + '" WHERE user_id<>?').get(ownerId)) {
+          throw new Error('Bản sao còn chứa dữ liệu tài khoản khác.');
+        }
+      }
+    }
     db.exec('COMMIT');
+    if (ownerId !== undefined) db.exec('VACUUM');
     const checks = db.prepare('PRAGMA integrity_check').all();
     if (checks.length !== 1 || checks[0].integrity_check !== 'ok' ||
         db.prepare('SELECT 1 FROM pragma_foreign_key_check LIMIT 1').get()) {
@@ -39,7 +51,7 @@ function prepareSnapshot(file) {
   }
 }
 
-function createWalletSnapshot(source, destination) {
+function createWalletSnapshot(source, destination, ownerId) {
   const input = path.resolve(source);
   const output = path.resolve(destination);
   if (!fs.statSync(input, {throwIfNoEntry: false})?.isFile()) {
@@ -62,7 +74,7 @@ function createWalletSnapshot(source, destination) {
       db.close();
     }
 
-    const summary = prepareSnapshot(file);
+    const summary = prepareSnapshot(file,ownerId);
     fs.chmodSync(file, 0o600);
     const descriptor = fs.openSync(file, 'r+');
     try { fs.fsyncSync(descriptor); } finally { fs.closeSync(descriptor); }
@@ -81,6 +93,10 @@ function newSnapshotPath(folder) {
 }
 
 function main([mode, first, second, ...rest]) {
+  if (mode === 'owner' && !first && !second && !rest.length) {
+    return createWalletSnapshot(process.env.VN_DB_PATH || path.join(dataDirectory,'vinho.sqlite'),
+      newSnapshotPath('private'),process.env.CASSO_OWNER_ID?.trim() || '');
+  }
   if (mode === 'backup' && !second && !rest.length) {
     const source = process.env.VN_DB_PATH ?? path.join(dataDirectory, 'vinho.sqlite');
     if (!source || source === ':memory:') throw new Error('Sao lưu cần cơ sở dữ liệu SQLite trên đĩa.');

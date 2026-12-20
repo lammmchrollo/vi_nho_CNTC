@@ -50,6 +50,11 @@ test('sao lưu cả WAL, phục hồi chữ ký MB và loại phiên xác thực
       assert.equal(db.prepare(count).get().total, 1, table);
     }
     assert.throws(() => createWalletSnapshot(backup, source), /đích đang được sử dụng/);
+    db.exec("INSERT INTO users(id,name,email,password_hash,password_salt,created_at) VALUES ('other','Other','other@example.test','fake','fake','2026-11-25'); INSERT INTO wallet_meta VALUES ('other',1,0);");
+    const target = path.join(dir,'owner.sqlite');
+    assert.throws(() => createWalletSnapshot(source,target,''),/chủ sổ/);
+    assert.deepEqual(createWalletSnapshot(source,target,'owner'),{file:target,...totals});
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM users').get().n,2);
     assert.equal(db.prepare('SELECT revision FROM wallet_meta').get().revision, 4);
   } finally {
     copy?.close();

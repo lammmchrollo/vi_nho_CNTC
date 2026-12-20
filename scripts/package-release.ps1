@@ -9,12 +9,12 @@ if ($package.version -notmatch '^\d+\.\d+\.\d+$') { throw 'Expected a numeric re
 $files = @(
     '.env.example', '.env.casso.example', '.gitignore', 'README.md',
     'package.json', 'package-lock.json', 'start.cmd',
-    'server.js', 'auth-service.js', 'mailer.js', 'casso.js',
+    'server.js', 'auth-service.js', 'mailer.js', 'casso.js', 'assistant.js', 'finance.js', 'planning.js', 'agent.js', 'voice.js',
     'index.html', 'style.css', 'app.js', 'api.js', 'model.js', 'icons.js',
     'model.test.js', 'server.test.js', 'auth.test.js', 'mailer.test.js', 'playwright.config.js',
-    'tests/browser.spec.js', 'tests/e2e-server.cjs', 'tests/casso-check.test.cjs', 'tests/wallet-backup.test.cjs',
+    'tests/browser.spec.js', 'tests/e2e-server.cjs', 'tests/casso-check.test.cjs', 'tests/wallet-backup.test.cjs', 'tests/assistant.test.cjs',
     'scripts/check-casso.cjs', 'scripts/check-mail.cjs', 'scripts/wallet-backup.cjs',
-    'scripts/windows-service.ps1', 'scripts/package-release.ps1', 'scripts/export-documents.py',
+    'scripts/windows-service.ps1', 'scripts/WindowsTaskLauncher.cs', 'scripts/package-release.ps1', 'scripts/export-documents.py',
     'docs/GMAIL_SETUP.md', 'docs/security-auth.md', 'docs/report.md', 'docs/presentation.md',
     'docs/docs.css', 'docs/presentation.js', 'docs/screenshots/dashboard.png',
     'docs/screenshots/mobile.png', 'docs/screenshots/reports.png'

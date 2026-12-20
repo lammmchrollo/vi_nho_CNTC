@@ -7,9 +7,12 @@
   <meta name="theme-color" content="#174b3b">
   <title>Ví Nhỏ — Hệ thống quản lý tài chính cá nhân</title>
   <link rel="stylesheet" href="/style.css">
+  <script defer src="/finance.js"></script>
   <script defer src="/model.js"></script>
   <script defer src="/icons.js"></script>
   <script defer src="/api.js"></script>
+  <script defer src="/planning.js"></script>
+  <script defer src="/voice.js"></script>
   <script defer src="/app.js"></script>
 </head>
 <body>
@@ -29,18 +32,21 @@
       <span class="nav-label">KHÔNG GIAN CỦA BẠN</span>
       <nav aria-label="Điều hướng chính">
         <button data-page="home"><span data-icon="grid"></span>Tổng quan</button>
+        <button data-page="wallets"><span data-icon="wallet"></span>Ví của tôi</button>
         <button data-page="transactions"><span data-icon="swap"></span>Thu &amp; chi</button>
         <button data-page="budgets"><span data-icon="chart"></span>Ngân sách</button>
         <button data-page="goals"><span data-icon="target"></span>Mục tiêu tiết kiệm</button>
+        <button data-page="debts"><span data-icon="calendar"></span>Vay &amp; cho vay</button>
         <button data-page="recurring"><span data-icon="repeat"></span>Giao dịch định kỳ</button>
         <button data-page="reports"><span data-icon="report"></span>Báo cáo &amp; phân tích</button>
+        <button data-page="assistant"><span data-icon="sprout"></span>Trợ lý tài chính</button>
         <button data-page="profile"><span data-icon="shield"></span>Hồ sơ &amp; bảo mật</button>
       </nav>
       <div class="sidebar-tip"><span data-icon="sprout"></span><strong>Tích lũy hôm nay,<br>an tâm ngày mai.</strong><p>Một chút kỷ luật. Một bước gần hơn đến mục tiêu.</p><button class="text-button" data-page="goals">Xem mục tiêu <span data-icon="arrow"></span></button></div>
       <div class="sidebar-bottom"><button data-page="settings"><span data-icon="settings"></span>Dữ liệu &amp; tài khoản</button><div class="user-block"><span class="avatar" id="user-avatar">VN</span><span><strong id="user-name"></strong><small>Sổ tài chính riêng của bạn</small></span><button id="logout" class="icon-button" aria-label="Đăng xuất" title="Đăng xuất"><span data-icon="logout"></span></button></div></div>
     </aside>
     <main>
-      <header class="topbar"><div class="crumb"><span>Không gian cá nhân</span><span class="crumb-slash">/</span><strong id="breadcrumb">Tổng quan</strong></div><div class="topbar-right"><span class="sync-status" id="sync-status"><span class="status-dot"></span>Đã đồng bộ</span><span id="mode-badge" class="badge">Dữ liệu mô phỏng</span></div></header>
+      <header class="topbar"><div class="crumb"><span>Không gian cá nhân</span><span class="crumb-slash">/</span><strong id="breadcrumb">Tổng quan</strong></div><div class="topbar-right"><button class="icon-button" id="notices" aria-label="Thông báo" title="Thông báo"><span data-icon="bell"></span></button><span class="sync-status" id="sync-status"><span class="status-dot"></span>Đã đồng bộ</span><span id="mode-badge" class="badge">Dữ liệu mô phỏng</span></div></header>
       <div class="workspace"><div class="page-head"><div><div class="eyebrow" id="eyebrow">TÀI CHÍNH TRONG TẦM TAY</div><h1 id="page-title">Tổng quan tài chính</h1><p id="page-copy"></p></div><div class="page-actions"><label class="period"><span data-icon="calendar"></span><input id="month" type="month" min="2000-01" max="2099-12" aria-label="Tháng xem báo cáo"></label><button id="add" class="primary"><span data-icon="plus"></span>Thêm giao dịch</button></div></div>
         <div id="page-alert" aria-live="polite"></div><div id="view" tabindex="-1"></div>
         <footer class="footnote"><span>Ví Nhỏ · Hệ thống quản lý tài chính cá nhân</span><span>Thiết kế cho cuộc sống của bạn · VND</span></footer>

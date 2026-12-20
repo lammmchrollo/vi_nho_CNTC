@@ -20,11 +20,32 @@ if (-not $task -and $Action -in @('Start', 'Stop', 'Remove')) {
 switch ($Action) {
     'Install' {
         $walletNode = (Get-Command node.exe -ErrorAction Stop).Source
-        $walletPowerShell = (Get-Command powershell.exe -ErrorAction Stop).Source
         $walletUser = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
-        $walletNodeLiteral = $walletNode.Replace("'", "''")
-        $walletArguments = '-NoLogo -NoProfile -NonInteractive -WindowStyle Hidden -Command "& ''{0}'' --env-file-if-exists=.env --env-file-if-exists=.env.casso server.js; exit $LASTEXITCODE"' -f $walletNodeLiteral
-        $taskAction = New-ScheduledTaskAction -Execute $walletPowerShell -Argument $walletArguments -WorkingDirectory $walletRoot
+        $launcherSource = Join-Path $PSScriptRoot 'WindowsTaskLauncher.cs'
+        $launcherHash = (Get-FileHash -LiteralPath $launcherSource -Algorithm SHA256).Hash.Substring(0, 12)
+        $launcherDirectory = Join-Path $walletRoot 'data'
+        $launcher = Join-Path $launcherDirectory "ViNhoTaskLauncher-$launcherHash.exe"
+        if (-not (Test-Path -LiteralPath $launcher -PathType Leaf)) {
+            $compiler = Join-Path $env:WINDIR 'Microsoft.NET\Framework\v4.0.30319\csc.exe'
+            if (-not (Test-Path -LiteralPath $compiler -PathType Leaf)) {
+                throw 'The Windows .NET Framework C# compiler was not found.'
+            }
+            $null = New-Item -ItemType Directory -Path $launcherDirectory -Force
+            $stagedLauncher = Join-Path $launcherDirectory ("ViNhoTaskLauncher-$([guid]::NewGuid().ToString('N')).exe")
+            try {
+                & $compiler /nologo /target:winexe "/out:$stagedLauncher" $launcherSource
+                if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $stagedLauncher -PathType Leaf)) {
+                    throw 'Could not build the Vi Nho Windows task launcher.'
+                }
+                try { [System.IO.File]::Move($stagedLauncher, $launcher) }
+                catch [System.IO.IOException] {
+                    if (-not (Test-Path -LiteralPath $launcher -PathType Leaf)) { throw }
+                }
+            } finally {
+                if (Test-Path -LiteralPath $stagedLauncher) { Remove-Item -LiteralPath $stagedLauncher }
+            }
+        }
+        $taskAction = New-ScheduledTaskAction -Execute $launcher -Argument ('"{0}"' -f $walletNode) -WorkingDirectory $walletRoot
         $trigger = New-ScheduledTaskTrigger -AtLogOn -User $walletUser
         $principal = New-ScheduledTaskPrincipal -UserId $walletUser -LogonType Interactive -RunLevel Limited
         $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew `

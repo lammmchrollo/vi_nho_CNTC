@@ -1,0 +1,164 @@
+'use strict';
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const {createFinancialAssistant, answerQuestion, previousMonth} = require('../assistant');
+
+const month = '2026-11';
+const wallet = {
+  transactions: [
+    {date: '2026-10-05', type: 'out', category: 'Ăn uống', amount: 500},
+    {date: '2026-10-06', type: 'out', category: 'Mua sắm', amount: 250},
+    {date: '2026-11-01', type: 'in', category: 'Lương', amount: 3000},
+    {date: '2026-11-02', type: 'out', category: 'Ăn uống', amount: 900},
+    {date: '2026-11-02', type: 'out', category: 'Mua sắm', amount: 400},
+    {date: '2026-11-03', type: 'out', category: 'Di chuyển', amount: 100},
+    {date: '2026-12-01', type: 'out', category: 'Ăn uống', amount: 900000}
+  ],
+  budgets: [
+    {month, category: 'Ăn uống', cap: 1000},
+    {month, category: 'Mua sắm', cap: 350},
+    {month, category: 'Di chuyển', cap: 300},
+    {month: '2026-10', category: 'Học tập', cap: 1}
+  ]
+};
+
+test('trợ lý tính thu chi, nhóm chi, biến động và hạn mức theo tháng', async () => {
+  const assistant = createFinancialAssistant({env: {}});
+  const ask = async question => answerQuestion(wallet, month, await assistant.interpret(question));
+
+  const cashflow = await ask('Tháng này mình thu chi ra sao?');
+  assert.equal(cashflow.mode, 'local');
+  assert.equal(cashflow.month, month);
+  assert.deepEqual(cashflow.facts.map(fact => fact.amount), [3000, 1400, 1600]);
+  assert.deepEqual((await ask('Danh muc nao chi nhieu nhat?')).facts, [{label: 'Ăn uống', amount: 900}]);
+  assert.deepEqual((await ask('Tháng này chi cho di chuyển bao nhiêu?')).facts, [{label: 'Di chuyển', amount: 100}]);
+
+  const change = await ask('Danh mục nào tăng nhiều nhất so với tháng trước?');
+  assert.match(change.message, /Ăn uống/);
+  assert.deepEqual(change.facts.map(fact => fact.amount), [1400, 750, 650, 400]);
+  assert.deepEqual((await ask('Ngân sách nào sắp vượt?')).facts, [
+    {label: 'Mua sắm · Đã vượt', amount: 50}, {label: 'Ăn uống · Còn lại', amount: 100}
+  ]);
+  assert.deepEqual((await ask('Ngân sách ăn uống còn bao nhiêu?')).facts.map(fact => fact.amount), [900, 1000, 100]);
+  assert.match((await ask('Thời tiết hôm nay?')).message, /Bạn có thể hỏi/);
+});
+
+test('tháng trống và tháng đầu giai đoạn hỗ trợ trả lời đúng trạng thái', () => {
+  assert.equal(previousMonth('2000-01'), undefined);
+  assert.equal(previousMonth('2026-01'), '2025-12');
+  const empty = answerQuestion(wallet, '2000-01', {topic: 'cashflow', mode: 'local'});
+  assert.match(empty.message, /01\/2000 chưa có giao dịch/);
+  assert.deepEqual(empty.facts, []);
+  const comparison = answerQuestion(wallet, '2026-10', {topic: 'comparison', mode: 'local'});
+  assert.match(comparison.message, /Cần có giao dịch/);
+  assert.deepEqual(comparison.facts, []);
+});
+
+test('trợ lý đọc tiến độ mục tiêu hiện tại và trả lời rõ khi sổ chưa có mục tiêu', async () => {
+  const assistant = createFinancialAssistant({env: {}});
+  const selection = await assistant.interpret('tôi có mục tiết kiệm nào không');
+  const goals = [
+    {id: 'laptop', name: 'Mua laptop', target: 1000000, saved: 250000, deadline: '2027-06-30'},
+    {id: 'travel', name: 'Đi du lịch', target: 400000, saved: 500000, deadline: '2026-01-01'}
+  ];
+  const result = answerQuestion({goals}, '2000-01', selection);
+  assert.match(result.message, /hiện có 2 mục tiêu tiết kiệm/);
+  assert.deepEqual(result.goals, [
+    {name: 'Mua laptop', target: 1000000, saved: 250000, percent: 25, remaining: 750000},
+    {name: 'Đi du lịch', target: 400000, saved: 500000, percent: 125, remaining: 0}
+  ]);
+  const empty = answerQuestion({goals: []}, month, await assistant.interpret('Toi co muc tieu tiet kiem nao?'));
+  assert.match(empty.message, /chưa tạo mục tiêu tiết kiệm/);
+  assert.deepEqual(empty.goals, []);
+});
+
+test('giới hạn gọi AI theo tài khoản và xử lý lỗi hoặc phản hồi sai schema', async () => {
+  let clock = 0;
+  let calls = 0;
+  let result = {topic: 'cashflow', category: null};
+  const assistant = createFinancialAssistant({env: {OPENAI_API_KEY: 'synthetic'}, now: () => clock,
+    fetcher: async () => {
+      calls++;
+      if (!result) throw new Error('offline');
+      return Response.json({status: 'completed', output: [{type: 'message',
+        content: [{type: 'output_text', text: JSON.stringify(result)}]}]});
+    }});
+  const question = 'Tháng này thu chi ra sao?';
+  assert.equal((await assistant.interpret(question)).mode, 'local');
+  for (let index = 0; index < 6; index++) assert.equal((await assistant.interpret(question, 'a')).mode, 'ai');
+  assert.equal((await assistant.interpret(question, 'a')).mode, 'limited');
+  assert.equal(calls, 6);
+  result = {topic: 'cashflow', category: null, amount: 123};
+  assert.deepEqual(await assistant.interpret(question, 'b'), {topic: 'cashflow', category: null, mode: 'fallback'});
+  clock += 60_000;
+  result = null;
+  assert.equal((await assistant.interpret(question, 'a')).mode, 'fallback');
+  assert.equal(calls, 8);
+});
+
+test('AI chỉ được chọn loại lệnh trong danh sách cho phép', async () => {
+  let args = {kind:'expense'};
+  const assistant = createFinancialAssistant({env:{OPENAI_API_KEY:'synthetic'},fetcher:async () =>
+    Response.json({status:'completed',output:[{type:'function_call',name:'prepare_action',arguments:JSON.stringify(args)}]})});
+  const ask = () => assistant.interpret('Ghi giúp bữa tối', 'user');
+  assert.deepEqual(await ask(),{kind:'expense',mode:'ai'});
+  args = {kind:'expense',amount:9000};
+  assert.equal((await ask()).mode,'fallback');
+  args = {kind:'eraseAll'};
+  assert.equal((await ask()).mode,'fallback');
+});
+
+test('phân biệt người vay khi gõ lệnh cho vay', () => {
+  const Agent = require('../agent');
+  for (const [question,kind,name] of [
+    ['cho bạn A vay 50k','lend','bạn A'],
+    ['Tôi cho bạn A vay 50.000','lend','bạn A'],
+    ['Cho Lan mượn 50 nghìn','lend','Lan'],
+    ['Bạn A cho tôi vay 50k','borrow','Bạn A'],
+    ['Bạn A vay tôi 50k','lend','Bạn A']
+  ]) {
+    assert.equal(Agent.detect(question).kind,kind);
+    const draft = Agent.start(kind,question,'2026-12-20',{});
+    assert.equal(draft.name,name);
+    assert.equal(draft.amount,50000);
+  }
+  assert.equal(Agent.detect('Có nên cho bạn A vay 50k?'),null);
+});
+
+test('lệnh tiếng Việt tạo bản xem trước hợp lệ và không sửa trực tiếp sổ', () => {
+  const Agent = require('../agent');
+  const Wallet = require('../model');
+  let state = {version:2,demo:false,transactions:[],budgets:[],goals:[],recurring:[]};
+  const today = '2026-12-20';
+  const run = question => {
+    const draft = Agent.start(Agent.detect(question).kind,question,today,state);
+    const before = structuredClone(state);
+    const result = Agent.prepare(state,draft,today,'2026-12');
+    assert.deepEqual(state,before);
+    assert.ok(result.next,result.message);
+    state = Wallet.validateState(result.next);
+  };
+  assert.equal(Agent.extractAmount('năm mươi nghìn').amount,50000);
+  assert.equal(Agent.extractAmount('50k hoặc 60k').amount,undefined);
+  assert.equal(Agent.extractAmount('một triệu rưỡi').amount,undefined);
+  assert.equal(Agent.detect('Tôi nợ ai?'),null);
+  run('Nhận lương 6 triệu tiền mặt');
+  run('Chi ăn uống 50k tiền mặt');
+  assert.deepEqual(state.transactions.map(tx => tx.amount),[6000000,50000]);
+  run('Đặt ngân sách ăn uống 2 triệu');
+  run('Tạo mục tiêu Du lịch 3 triệu cuối tháng');
+  run('Thêm vào quỹ Du lịch 100k');
+  run('Rút từ quỹ Du lịch 30k');
+  assert.equal(state.goals[0].saved,70000);
+  run('Thêm tôi nợ bạn A 1 triệu đồng tiền mặt cuối tháng');
+  run('Trả nợ bạn A 200k tiền mặt');
+  assert.equal(state.finance.payments[0].principal,200000);
+  run('Thêm tôi nợ bạn A 1 triệu đồng tiền mặt cuối tháng');
+  const draft = Agent.start('removeDebt','Xóa nợ bạn A',today,state);
+  const choose = reply => Agent.prepare(state,draft,today,'2026-12',reply);
+  const options = choose().choices;
+  assert.equal(options.length,2);
+  assert.equal(choose('bạn A').next,undefined);
+  assert.equal(draft.waiting,'debt');
+});

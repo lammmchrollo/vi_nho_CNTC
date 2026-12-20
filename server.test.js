@@ -129,6 +129,32 @@ test('MB chỉ mở cho chủ sổ và ghi giao dịch đã xác nhận đúng m
     }
   }});
   assert.equal(manual.response.status, 201);
+  await t.test('mã nhóm dùng một lần và tách biệt hoàn toàn với chủ sổ', async () => {
+    const invite = (cookie,password=account.password) => request(base,'/api/team/invite',{method:'POST',cookie,json:{password}});
+    const join = code => request(base,'/api/team/join',{method:'POST',json:{code}});
+    assert.equal((await invite(visitor.cookie)).response.status,403);
+    assert.equal((await invite(owner.cookie,'wrong')).response.status,403);
+    const issued = await invite(owner.cookie);
+    assert.equal(issued.response.status,201);
+    const copy = await join(issued.data.code);
+    assert.equal(copy.response.status,201);
+    assert.equal(copy.data.user.isDemo,true);
+    assert.notEqual(copy.data.user.email,account.email);
+    assert.equal(copy.data.state.transactions[0].id,'similar-manual');
+    assert.equal((await join(issued.data.code)).response.status,403);
+    assert.equal((await preview(copy.cookie)).response.status,403);
+    assert.equal((await invite(copy.cookie)).response.status,403);
+    copy.data.state.transactions = [];
+    const saved = await request(base,'/api/state',{method:'PUT',cookie:copy.cookie,
+      json:{state:copy.data.state,revision:copy.data.revision}});
+    assert.equal(saved.response.status,200);
+    assert.equal((await request(base,'/api/state',{cookie:owner.cookie})).data.state.transactions.length,1);
+    const expired = await invite(owner.cookie);
+    const before = clock;
+    clock += 600001;
+    assert.equal((await join(expired.data.code)).response.status,403);
+    clock = before;
+  });
   const first = await preview(owner.cookie);
   assert.equal(first.response.status, 200);
   assert.equal(first.data.account, '••••9012');
@@ -146,6 +172,9 @@ test('MB chỉ mở cho chủ sổ và ghi giao dịch đã xác nhận đúng m
   assert.equal((await importRows(owner.cookie, {...body, ids: ['casso-' + 'a'.repeat(64)]})).response.status, 400);
   assert.equal((await request(base, '/api/state', {cookie: owner.cookie})).data.state.transactions.length, 1);
 
+  const badCategory = await importRows(owner.cookie, {...body,categories:{[body.ids[0]]:'Ăn uống'}});
+  assert.equal(badCategory.response.status,400);
+  body.categories = {[body.ids[0]]:'Lương'};
   const [a, b] = await Promise.all([importRows(owner.cookie, body), importRows(owner.cookie, body)]);
   assert.ok([a, b].every(result => result.response.status === 200));
   assert.deepEqual([a.data.imported, b.data.imported].sort(), [0, 1]);
@@ -154,7 +183,7 @@ test('MB chỉ mở cho chủ sổ và ghi giao dịch đã xác nhận đúng m
   assert.equal(providerCalls, 3);
   const imported = a.data.state.transactions.find(row => row.source === 'mb');
   assert.deepEqual(imported, {id: body.ids[0], source: 'mb', note: 'Tiền vào mẫu', type: 'in',
-    amount: 55000, date: '2026-11-24', category: 'Khác'});
+    amount: 55000, date: '2026-11-24', category: 'Lương'});
   const deleted = await request(base, '/api/transactions', {method: 'DELETE', cookie: owner.cookie,
     json: {id: imported.id, revision: a.data.revision}});
   assert.equal(deleted.response.status, 200);
@@ -237,6 +266,155 @@ async function registeredAccount(base, account, messages) {
   assert.match(code || '', /^\d{6}$/);
   return request(base,'/api/register/verify',{method:'POST',json:{challengeId:requested.data.challengeId,code}});
 }
+
+test('trợ lý đọc đúng sổ và chỉ gửi câu hỏi đã che dữ liệu khi bật AI', async t => {
+  const messages = [];
+  const providerRequests = [];
+  const server = createApp({dbPath: ':memory:', cassoEnv: {}, authRateLimit: 100, authResponseFloorMs: 0,
+    otpSecret: 'assistant-test-secret-at-least-32-characters',
+    mailer: {isConfigured: true, async sendOtp(message) { messages.push(message); }},
+    assistantEnv: {OPENAI_API_KEY: 'synthetic-test-key'},
+    assistantFetch: async (url, options) => {
+      const body = JSON.parse(options.body);
+      providerRequests.push({url, body});
+      const selection = body.input === 'Tôi đã để dành cho những việc gì?'
+        ? {topic: 'goals', category: null} : {topic: 'budget', category: 'Ăn uống'};
+      return Response.json({status: 'completed', output: [{type: 'message',
+        content: [{type: 'output_text', text: JSON.stringify(selection)}]}]});
+    }});
+  const base = await listen(server);
+  t.after(() => close(server));
+  const month = '2026-11';
+  const ask = (cookie, fields = {}, headers) => request(base, '/api/assistant/ask', {
+    method: 'POST', cookie, headers, json: {month, question: 'Tháng này thu chi ra sao?', ...fields}
+  });
+  assert.equal((await ask('')).response.status, 401);
+  const account = {name: 'Chủ sổ', email: 'assistant-owner@example.test', password: 'assistant test password'};
+  const owner = await registeredAccount(base, account, messages);
+  const other = await registeredAccount(base, {...account, email: 'assistant-other@example.test'}, messages);
+  assert.equal(owner.response.status, 201);
+  assert.equal(other.response.status, 201);
+  assert.equal(owner.data.user.assistantAiEnabled, true);
+
+  const state = owner.data.state;
+  state.transactions.push(
+    {id: 'manual-income', date: month + '-01', type: 'in', category: 'Lương', amount: 500000, note: 'Ghi chú sổ riêng'},
+    {id: 'casso-' + 'a'.repeat(64), date: month + '-30', type: 'out', category: 'Ăn uống', amount: 125000,
+      note: 'Ghi chú ngân hàng riêng', source: 'mb'},
+    {id: 'next-month', date: '2026-12-01', type: 'out', category: 'Ăn uống', amount: 50000, note: ''}
+  );
+  state.budgets.push({month, category: 'Ăn uống', cap: 150000});
+  state.goals.push({id: 'private-goal', name: 'Quỹ riêng cho mục tiêu', target: 800000, saved: 200000, deadline: '2027-06-30'});
+  const saved = await request(base, '/api/state', {method: 'PUT', cookie: owner.cookie,
+    json: {state, revision: owner.data.revision}});
+  assert.equal(saved.response.status, 200);
+  const local = await ask(owner.cookie);
+  assert.equal(local.response.status, 200);
+  assert.equal(local.data.mode, 'local');
+  assert.deepEqual(local.data.facts.map(fact => fact.amount), [500000, 125000, 375000]);
+  const isolated = await ask(other.cookie, {userId: owner.data.user.id});
+  assert.equal(isolated.response.status, 200);
+  assert.deepEqual(isolated.data.facts, []);
+
+  const goalQuestion = {question: 'tôi có mục tiết kiệm nào không', month: '2000-01', useAi: true};
+  const goals = await ask(owner.cookie, goalQuestion);
+  assert.equal(goals.response.status, 200);
+  assert.equal(goals.data.mode, 'local');
+  assert.deepEqual(goals.data.goals, [
+    {name: 'Quỹ riêng cho mục tiêu', target: 800000, saved: 200000, percent: 25, remaining: 600000}
+  ]);
+  const emptyGoals = await ask(other.cookie, {...goalQuestion, userId: owner.data.user.id});
+  assert.equal(emptyGoals.response.status, 200);
+  assert.deepEqual(emptyGoals.data.goals, []);
+  assert.match(emptyGoals.data.message, /chưa tạo mục tiêu tiết kiệm/);
+  assert.equal((await ask(owner.cookie, {}, {Origin: 'https://example.test'})).response.status, 403);
+  assert.equal((await ask(owner.cookie, {month: '2026-13'})).response.status, 400);
+  assert.equal((await ask(owner.cookie, {question: 'a'.repeat(241)})).response.status, 400);
+  assert.equal((await ask(owner.cookie, {useAi: 'true'})).response.status, 400);
+
+  const demo = await request(base, '/api/demo', {method: 'POST', json: {}});
+  assert.equal(demo.response.status, 201);
+  assert.equal(demo.data.user.assistantAiEnabled, undefined);
+  assert.equal((await ask(demo.cookie, {useAi: true})).data.mode, 'local');
+  assert.equal(providerRequests.length, 0);
+
+  const ai = await ask(owner.cookie, {useAi: true,
+    question: 'Đi chợ còn bao nhiêu? a@example.test 0123-456-789 https://example.test sk-synthetic-abcdef'});
+  assert.equal(ai.response.status, 200);
+  assert.equal(ai.data.mode, 'ai');
+  assert.deepEqual(ai.data.facts.map(fact => fact.amount), [125000, 150000, 25000]);
+  assert.equal(providerRequests.length, 1);
+  const [{url, body}] = providerRequests;
+  assert.equal(url, 'https://api.openai.com/v1/responses');
+  assert.equal(body.model, 'gpt-6-luna');
+  assert.equal(body.store, false);
+  assert.equal(body.text.format.strict, true);
+  assert.equal(body.input, 'Đi chợ còn bao nhiêu? [email] [số] [liên kết] [mã]');
+  assert.doesNotMatch(JSON.stringify(body), /Ghi chú|125000|150000|assistant-owner|casso-aaa/);
+
+  const aiGoals = await ask(owner.cookie, {useAi: true, question: 'Tôi đã để dành cho những việc gì?'});
+  assert.equal(aiGoals.data.mode, 'ai');
+  assert.deepEqual(aiGoals.data.goals, goals.data.goals);
+  assert.equal(providerRequests.length, 2);
+  assert.doesNotMatch(JSON.stringify(providerRequests[1].body), /Quỹ riêng|800000|200000|600000/);
+});
+
+test('trợ lý cần đúng mật khẩu trước khi xóa trong sổ cá nhân', async t => {
+  const messages = [];
+  const server = createApp({dbPath:':memory:',cassoEnv:{},assistantEnv:{},authRateLimit:100,authResponseFloorMs:0,
+    otpSecret:'assistant-test-secret-at-least-32-characters',
+    mailer:{isConfigured:true,async sendOtp(message){messages.push(message);}}});
+  const base = await listen(server);
+  t.after(() => close(server));
+  const password = 'my test password 123';
+  const {cookie} = await registeredAccount(base,{name:'Test',email:'test@example.test',password},messages);
+  const post = async (path,json) => request(base,'/api/assistant/'+path,{method:'POST',cookie,json});
+  const ask = async (question,context,choice) => (await post('ask',{question,month:Wallet.localDate().slice(0,7),context,choice})).data;
+  const add = await ask('Chi ăn uống 50k tiền mặt');
+  assert.equal((await post('confirm',{token:add.token})).response.status,200);
+  const pick = await ask('Xóa giao dịch');
+  const preview = await ask('Chọn',pick.token,pick.choices[0].id);
+  assert.equal(preview.passwordRequired,true);
+  const token = preview.token;
+  assert.equal((await post('confirm',{token,password:'wrong'})).response.status,403);
+  const result = await post('confirm',{token,password});
+  assert.equal(result.response.status,200);
+  assert.deepEqual(result.data.state.transactions,[]);
+});
+
+test('lệnh chuyển ví thuộc phiên, chỉ ghi khi xác nhận và không thể ghi lặp', async t => {
+  const server = createApp({dbPath:':memory:', cassoEnv:{},assistantEnv:{},authRateLimit:100});
+  const base = await listen(server);
+  t.after(() => close(server));
+  const demo = () => request(base,'/api/demo',{method:'POST',json:{}});
+  const owner = await demo();
+  const other = await demo();
+  const state = owner.data.state;
+  state.finance = require('./finance').ledger(state);
+  state.finance.accounts[1].opening = 200000;
+  state.finance.accounts.push({id:'momo',name:'MoMo',opening:0,archived:false});
+  const saved = await request(base,'/api/state',{method:'PUT',cookie:owner.cookie,json:{state,revision:owner.data.revision}});
+  const ask = async () => request(base,'/api/assistant/ask',{method:'POST',cookie:owner.cookie,
+    json:{question:'muốn chuyển tiền từ ví MB sang momo 50.000',month:'2026-12'}});
+  const command = (action,token,cookie=owner.cookie) => request(base,'/api/assistant/'+action,{method:'POST',cookie,json:{token}});
+  const preview = await ask();
+  assert.match(preview.data.message,/50.000.*MB Bank.*MoMo/);
+  assert.equal((await request(base,'/api/state',{cookie:owner.cookie})).data.revision,saved.data.revision);
+  const token = preview.data.token;
+  assert.equal((await command('confirm',token,other.cookie)).response.status,409);
+  const result = await command('confirm',token);
+  assert.equal(result.response.status,200);
+  assert.equal(result.data.state.finance.transfers[0].amount,50000);
+  assert.equal((await command('confirm',token)).response.status,409);
+  const undo = await command('undo',result.data.undoToken);
+  assert.deepEqual(undo.data.state.finance.transfers,[]);
+  const pending = await ask();
+  await command('cancel',pending.data.token);
+  assert.equal((await command('confirm',pending.data.token)).response.status,409);
+  const stale = await ask();
+  await request(base,'/api/state',{method:'PUT',cookie:owner.cookie,json:{state,revision:undo.data.revision}});
+  assert.equal((await command('confirm',stale.data.token)).response.status,409);
+});
 
 test('HTTP API bảo vệ tài khoản, tách dữ liệu và lưu bền vững', async t => {
   const directory = mkdtempSync(path.join(tmpdir(), 'vi-nho-server-'));

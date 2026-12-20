@@ -1,5 +1,6 @@
 'use strict';
 
+const Finance = typeof module === 'object' ? require('./finance') : window.Finance;
 const Wallet = (() => {
   const expenses = ['Ăn uống', 'Di chuyển', 'Nhà ở', 'Học tập', 'Giải trí', 'Mua sắm', 'Sức khỏe', 'Khác'];
   const income = ['Lương', 'Trợ cấp', 'Học bổng', 'Kinh doanh', 'Đầu tư', 'Khác'];
@@ -108,7 +109,7 @@ const Wallet = (() => {
   }
 
   function validateState(value) {
-    exactKeys(value, ['version', 'demo', 'transactions', 'budgets', 'goals', 'recurring'], [], 'Dữ liệu ví');
+    exactKeys(value, ['version', 'demo', 'transactions', 'budgets', 'goals', 'recurring'], ['finance'], 'Dữ liệu ví');
     if (value.version !== 2) fail('Phiên bản dữ liệu phải là 2.');
     if (typeof value.demo !== 'boolean') fail('Trạng thái demo phải là boolean.');
     for (const name of Object.keys(maxRows)) {
@@ -132,7 +133,9 @@ const Wallet = (() => {
     unique(budgets, row => row.month + '|' + row.category, 'Ngân sách theo tháng và danh mục');
     unique(goals, row => row.id, 'Mã mục tiêu');
     unique(recurring, row => row.id, 'Mã giao dịch định kỳ');
-    return {version: 2, demo: value.demo, transactions, budgets, goals, recurring};
+    const state = {version: 2, demo: value.demo, transactions, budgets, goals, recurring};
+    if (hasOwn(value, 'finance')) state.finance = Finance.validate(value.finance, state);
+    return state;
   }
 
   const period = (rows, month) => Array.isArray(rows) && validMonth(month)
@@ -281,7 +284,7 @@ const Wallet = (() => {
     const state = validateState(value);
     if (!validMonth(month) || !validDate(today)) fail('Thời điểm tính hạn mức chi không hợp lệ.');
     if (month !== today.slice(0, 7)) return null;
-    const rows = period(state.transactions, month);
+    const rows = period(state.transactions, month).filter(row => row.date <= today);
     const totals = summary(rows);
     const {matches} = matchRecurring(state.transactions, state.recurring, month);
     const pending = matches.filter(match => !match.row);
@@ -289,9 +292,11 @@ const Wallet = (() => {
     const pendingFixed = pending.filter(match => match.rule.type === 'out').reduce((sum, match) => sum + match.rule.amount, 0);
     const goalReserve = state.goals.filter(goal => goal.saved < goal.target && goal.deadline >= today)
       .reduce((sum, goal) => sum + goalProgress(goal, today).monthlyNeeded, 0);
-    const available = totals.income + pendingIncome - totals.expense - pendingFixed - goalReserve;
+    const {cash, reserved, due} = Finance.snapshot(state, today);
+    const available = cash - reserved - pendingFixed - goalReserve - due;
+    const projected = available + pendingIncome;
     const remainingDays = daysInMonth(month) - Number(today.slice(8)) + 1;
-    return {available, perDay: available > 0 ? Math.floor(available / remainingDays / 1000) * 1000 : 0,
+    return {cash, reserved, due, available, projected, perDay: Math.max(0, Math.floor(available / remainingDays)),
       remainingDays, income: totals.income, expense: totals.expense, pendingIncome, pendingFixed, goalReserve};
   }
 

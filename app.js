@@ -16,7 +16,29 @@ let state, user, revision = 0, saving = false, month = today().slice(0, 7), page
 let search = '', category = 'all', typeFilter = 'all', sourceFilter = 'all', sort = 'date-desc', tablePage = 1;
 let pendingAuth = null, pendingSecurity = null, resendTimer = null, sensitiveTimer = null, dialogCleanup = null;
 let bankSnapshot, bankStatusRequest;
+let listening = null;
+let readAloud = false;
+let activeCommand = false;
+
+const voiceAvailable = typeof bindVoice === "function";
+let assistantChats = new Map(), assistantUseAi = false;
+const assistantPrompts = [
+  'Tháng này mình thu chi ra sao?',
+  'Danh mục nào chi nhiều nhất?',
+  'Danh mục nào tăng nhiều nhất so với tháng trước?',
+  'Ngân sách nào sắp vượt?',
+  'Tôi có mục tiêu tiết kiệm nào?',
+  'Số dư và tài sản ròng của tôi?',
+  'Sức khỏe tài chính của tôi ra sao?',
+  'Nếu mua điện thoại 5 triệu thì sao?',
+  'Tôi còn nợ bao nhiêu?',
+  'Tôi nên cắt giảm khoản nào?',
+  'Bao lâu để hoàn thành mục tiêu?'
+];
 const pageInfo = {
+  wallets: ['Ví của tôi','Số dư và tài sản','Đối chiếu từng ví và theo dõi các khoản chuyển nội bộ.'],
+  debts: ['Vay & cho vay','Các khoản công nợ','Theo dõi gốc, lãi và hạn thanh toán.'],
+  assistant: ['Trợ lý tài chính','Hỏi về sổ của bạn','Chọn tháng để phân tích thu chi và thử các kịch bản.'],
   home: ['Tổng quan','Tổng quan tài chính','Một góc nhìn rõ ràng hơn về tiền và những kế hoạch của bạn.'],
   transactions: ['Thu & chi','Mỗi giao dịch, một câu chuyện','Ghi lại hôm nay để hiểu hơn về thói quen tài chính của mình.'],
   budgets: ['Ngân sách','Chi tiêu có kế hoạch','Đặt giới hạn phù hợp và dành chỗ cho những điều quan trọng.'],
@@ -145,6 +167,7 @@ async function saveWallet(path, method, body, message = 'Đã lưu thay đổi.'
     const result = await Api.request(path, method, {...body, revision});
     state = result.state;
     revision = result.revision;
+    assistantChats = new Map();
     render();
     toast(typeof message === 'function' ? message(result) : message);
     return result;
@@ -166,10 +189,14 @@ async function saveWallet(path, method, body, message = 'Đã lưu thay đổi.'
 }
 
 function showAuth(register = false, message = '', messageKind = 'error', email = '') {
+  if (voiceAvailable) stopVoice();
+  readAloud = false;
   clearPendingAuth();
   clearPendingSecurity();
   bankSnapshot = undefined;
   bankStatusRequest = undefined;
+  assistantChats = new Map();
+  assistantUseAi = false;
   if ($('dialog').open) $('dialog').close();
   const isRegister = register === true || register === 'register';
   $('application').hidden = true;
@@ -183,6 +210,17 @@ function showAuth(register = false, message = '', messageKind = 'error', email =
       ${passwordToggle}<div class="error" id="auth-error" role="alert">${messageKind === 'error' ? esc(message) : ''}</div><button class="primary" type="submit">${isRegister ? 'Tiếp tục xác minh email' : 'Đăng nhập'} ${Icons('arrow')}</button>
     </form>${isRegister ? '' : '<button id="forgot-password" type="button" class="text-button auth-forgot">Quên mật khẩu?</button>'}<div class="auth-switch">${isRegister ? 'Đã có tài khoản?' : 'Lần đầu đến đây?'}<button id="auth-switch" class="text-button" type="button">${isRegister ? 'Đăng nhập' : 'Tạo tài khoản'}</button></div>
     <div class="auth-separator">hoặc trải nghiệm trước</div><button id="try-demo" class="secondary auth-demo">${Icons('sprout')} Khám phá với dữ liệu mẫu</button><p class="auth-privacy">${Icons('shield')} Sổ của mỗi tài khoản được lưu riêng trên máy chủ đang chạy ứng dụng. Demo tạo không gian mô phỏng riêng; không kết nối ngân hàng.</p>`;
+  if (!isRegister) {
+    $('auth-content').insertAdjacentHTML('beforeend',`<details><summary>Dùng mã thử sổ của nhóm</summary>
+      <form id="team-join" class="auth-form">
+        <label class="field">Mã dùng một lần<input name="code" autocomplete="off" required maxlength="32"></label>
+        <div class="error" role="alert"></div><button class="secondary" type="submit">Mở bản sao riêng</button>
+      </form></details>`);
+    bindForm('team-join',async fields => {
+      activate(await Api.request('team/join','POST',{code:fields.get('code')}));
+      toast('Bạn đang thử trên bản sao riêng. Thay đổi không ảnh hưởng sổ gốc.');
+    });
+  }
   const form = $('auth-form');
   bindPasswordToggle(form);
   $('auth-switch').onclick = () => showAuth(!isRegister, '', 'error', form.elements.email.value);
@@ -299,6 +337,8 @@ function showResetPassword() {
 function activate(result) {
   clearPendingAuth();
   clearPendingSecurity();
+  assistantChats = new Map();
+  assistantUseAi = false;
   updateUser(result.user);
   state = result.state;
   revision = result.revision;
@@ -348,8 +388,10 @@ function budgetRows(rows, full = false) {
 }
 
 function transactionTable(rows, editable = false) {
+  const book = Finance.ledger(state);
+  const walletNames = new Map(book.accounts.map(a => [a.id,a.name]));
   if (!rows.length) return empty('Chưa có giao dịch phù hợp', 'Thêm giao dịch hoặc thử thay đổi tháng và bộ lọc.', 'swap');
-  return `<div class="table-wrap"><table class="transactions"><thead><tr><th>Giao dịch</th><th class="category-col">Danh mục</th><th>Ngày</th><th class="amount">Số tiền</th>${editable ? '<th>Thao tác</th>' : ''}</tr></thead><tbody>${rows.map(r => `<tr><td><div class="row-name"><span class="item-icon ${r.type}">${Icons(r.type === 'in' ? 'in' : categoryIcon(r.category))}</span><span><strong>${esc(r.note || r.category)}</strong><small>${r.type === 'in' ? 'Khoản thu' : 'Khoản chi'} · ${Wallet.transactionSources[Wallet.transactionSource(r)]}</small></span></div></td><td class="category-col"><span class="tag">${esc(r.category)}</span></td><td>${dateText(r.date)}</td><td class="amount ${r.type}">${r.type === 'in' ? '+' : '−'}${money(r.amount)}</td>${editable ? `<td><button class="icon-button" data-action="edit-tx" data-id="${esc(r.id)}" aria-label="Sửa ${esc(r.note || r.category)}">${Icons('edit')}</button><button class="icon-button delete" data-action="delete-tx" data-id="${esc(r.id)}" aria-label="Xóa ${esc(r.note || r.category)}">${Icons('trash')}</button></td>` : ''}</tr>`).join('')}</tbody></table></div>`;
+  return `<div class="table-wrap"><table class="transactions"><thead><tr><th>Giao dịch</th><th class="category-col">Danh mục</th><th>Ngày</th><th class="amount">Số tiền</th>${editable ? '<th>Thao tác</th>' : ''}</tr></thead><tbody>${rows.map(r => `<tr><td><div class="row-name"><span class="item-icon ${r.type}">${Icons(r.type === 'in' ? 'in' : categoryIcon(r.category))}</span><span><strong>${esc(r.note || r.category)}</strong><small>${r.type === 'in' ? 'Khoản thu' : 'Khoản chi'} · ${Wallet.transactionSources[Wallet.transactionSource(r)]} · ${esc(walletNames.get(Finance.accountOf(r,book)))}</small></span></div></td><td class="category-col"><span class="tag">${esc(r.category)}</span></td><td>${dateText(r.date)}</td><td class="amount ${r.type}">${r.type === 'in' ? '+' : '−'}${money(r.amount)}</td>${editable ? `<td><button class="icon-button" data-action="edit-tx" data-id="${esc(r.id)}" aria-label="Sửa ${esc(r.note || r.category)}">${Icons('edit')}</button><button class="icon-button delete" data-action="delete-tx" data-id="${esc(r.id)}" aria-label="Xóa ${esc(r.note || r.category)}">${Icons('trash')}</button></td>` : ''}</tr>`).join('')}</tbody></table></div>`;
 }
 
 function insightCards() {
@@ -384,32 +426,41 @@ function forecastBox() {
 function safeToSpendStrip() {
   const result = Wallet.safeToSpend(state, month, today());
   if (!result) return '';
-  const parts = [`thu đã ghi ${money(result.income)}`];
-  if (result.pendingIncome) parts.push(`+ thu định kỳ chưa ghi ${money(result.pendingIncome)}`);
-  parts.push(`− chi đã ghi ${money(result.expense)}`);
+  const parts = [`Số dư theo sổ ${money(result.cash)}`];
+  if (result.reserved) parts.push(`− đã dành riêng ${money(result.reserved)}`);
+  if (result.due) parts.push(`− nợ đến hạn ${money(result.due)}`);
+
   if (result.pendingFixed) parts.push(`− chi cố định sắp tới ${money(result.pendingFixed)}`);
   if (result.goalReserve) parts.push(`− dành cho mục tiêu ${money(result.goalReserve)}`);
-  const tone = result.perDay > 0 ? '' : ' warning';
-  return `<section class="safe-strip${tone}" aria-label="Hạn mức chi mỗi ngày"><div class="safe-main"><small>HÔM NAY BẠN CÓ THỂ CHI</small><strong>${money(result.perDay)}<span>/ngày</span></strong></div><p>${result.perDay > 0 ? `Còn ${money(result.available)} cho ${result.remainingDays} ngày còn lại của tháng` : `Kế hoạch tháng này đang thiếu ${money(Math.abs(result.available))}. Cân nhắc giảm chi linh hoạt hoặc giãn mục tiêu`}: ${parts.join(' ')}.</p></section>`;
+  if (result.pendingIncome) parts.push(`· Nếu nhận thêm ${money(result.pendingIncome)} theo lịch, dự kiến còn ${money(result.projected)}`);
+  const tone = result.available >= 0 ? '' : ' warning';
+  return `<section class="safe-strip${tone}" aria-label="Hạn mức chi mỗi ngày"><div class="safe-main"><small>HÔM NAY BẠN CÓ THỂ CHI</small><strong>${money(result.perDay)}<span>/ngày</span></strong></div><p>${result.available >= 0 ? `Còn ${money(result.available)} cho ${result.remainingDays} ngày còn lại của tháng` : `Kế hoạch tháng này đang thiếu ${money(Math.abs(result.available))}. Cân nhắc giảm chi linh hoạt hoặc giãn mục tiêu`}: ${parts.join(' ')}.</p></section>`;
 }
 
 function render() {
+  if (voiceAvailable) stopVoice();
   if (!state || !user) return;
   const info = pageInfo[page];
   $('breadcrumb').textContent = info[0];
   $('page-title').textContent = info[1];
   $('page-copy').textContent = info[2];
   $('month').value = month;
-  $('month').parentElement.hidden = ['goals','profile','settings'].includes(page);
-  $('add').hidden = ['profile','settings'].includes(page);
-  $('add').innerHTML = Icons('plus') + ({budgets:'Đặt ngân sách',goals:'Tạo mục tiêu',recurring:'Thêm lịch định kỳ'}[page] || 'Thêm giao dịch');
+  $('month').parentElement.hidden = ['goals','profile','settings','wallets','debts'].includes(page);
+  $('add').hidden = ['profile','settings','assistant'].includes(page);
+  $('add').innerHTML = Icons('plus') + ({wallets:'Thêm ví',debts:'Thêm công nợ',budgets:'Đặt ngân sách',goals:'Tạo mục tiêu',recurring:'Thêm lịch định kỳ'}[page] || 'Thêm giao dịch');
   $('mode-badge').textContent = state.demo ? 'Dữ liệu mô phỏng' : 'Sổ cá nhân';
   document.querySelectorAll('[data-page]').forEach(button => {
     if (button.dataset.page === page) button.setAttribute('aria-current','page'); else button.removeAttribute('aria-current');
   });
   const rows = Wallet.period(state.transactions,month).slice().reverse().sort((a,b) => b.date.localeCompare(a.date));
   const view = $('view');
-  if (page === 'home') view.innerHTML = metrics(rows) + safeToSpendStrip() + `<div class="dashboard-grid">${panel('Dòng tiền của bạn','Thu nhập và chi tiêu trong 6 tháng gần nhất',cashflowChart(),legend)}${panel('Ngân sách tháng này','Giữ kế hoạch của bạn trong tầm kiểm soát',budgetRows(rows),jump('budgets','Chi tiết'))}${panel('Giao dịch gần đây','Những khoản thu, chi mới nhất trong tháng',transactionTable(rows.slice(0,5)),jump('transactions','Xem tất cả'))}${panel('Góc nhìn tài chính','Một vài gợi ý từ dữ liệu bạn đã ghi',insightCards())}</div>`;
+  if (page === 'wallets') view.innerHTML = walletsView();
+  if (page === 'debts') view.innerHTML = debtsView();
+  if (page === 'assistant') {
+    view.innerHTML = assistantPanel();
+    bindAssistantPanel();
+  }
+  if (page === 'home') view.innerHTML = metrics(rows) + safeToSpendStrip() + financeOverview() + `<div class="dashboard-grid">${panel('Dòng tiền của bạn','Thu nhập và chi tiêu trong 6 tháng gần nhất',cashflowChart(),legend)}${panel('Ngân sách tháng này','Giữ kế hoạch của bạn trong tầm kiểm soát',budgetRows(rows),jump('budgets','Chi tiết'))}${panel('Giao dịch gần đây','Những khoản thu, chi mới nhất trong tháng',transactionTable(rows.slice(0,5)),jump('transactions','Xem tất cả'))}${panel('Góc nhìn tài chính','Một vài gợi ý từ dữ liệu bạn đã ghi',insightCards())}</div>`;
   if (page === 'transactions') {
     const showBankSource = user.bankEnabled || state.transactions.some(row => row.source === 'mb');
     if (!showBankSource && sourceFilter === 'mb') sourceFilter = 'all';
@@ -435,9 +486,12 @@ function render() {
     renderBankStatus();
   }
   if (page === 'budgets') view.innerHTML = panel('Hạn mức theo danh mục','Cảnh báo từ 80% · Vượt hạn mức khi chi nhiều hơn ngân sách',budgetRows(rows,true),`<button class="secondary" data-action="copy-budgets">${Icons('repeat')} Sao chép từ tháng trước</button>`) + `<div class="alert info">${Icons('info')}<span>Ngân sách là giới hạn chi của từng danh mục trong tháng, không phải số dư tài khoản. Khoản thu không làm giảm phần ngân sách đã dùng.</span></div>`;
-  if (page === 'goals') view.innerHTML = goalCards() + `<div class="alert info">${Icons('info')}<span>Số đã tích lũy là khoản bạn tự phân bổ cho mục tiêu. Cập nhật mục tiêu không tạo giao dịch thu/chi và không tự chuyển tiền. Hãy tránh phân bổ cùng một khoản tiền cho nhiều mục tiêu.</span></div>`;
+  if (page === 'goals') view.innerHTML = goalCards() + `<div class="alert info">${Icons('info')}<span>Số đã tích lũy là khoản bạn tự phân bổ cho mục tiêu. Chọn “Gắn khoản chi đã ghi” nếu giao dịch đã có trong sổ. Chỉ chọn “Ghi khoản chi mới” khi chưa ghi chi.</span></div>`;
   if (page === 'recurring') view.innerHTML = panel('Lịch thu chi hàng tháng','Chọn tháng rồi xác nhận để ghi nhận. Mỗi lịch chỉ tạo một giao dịch trong một tháng.',recurringTable(),`<button class="primary" data-action="generate-recurring">${Icons('repeat')} Ghi nhận tháng ${monthText(month)}</button>`) + `<div class="alert info">${Icons('clock')}<span>Ứng dụng không chạy ngầm và không tự thanh toán. Khoản tiền chỉ được ghi vào sổ sau khi bạn xác nhận. Nếu ngày 31 không tồn tại, hệ thống chọn ngày cuối tháng.</span></div>`;
-  if (page === 'reports') view.innerHTML = metrics(rows) + `<div class="dashboard-grid">${panel('Xu hướng thu chi','6 tháng tính đến ' + monthText(month),cashflowChart() + forecastBox(),legend)}${panel('Tiền của bạn đi đâu?','Tỷ trọng các khoản chi trong tháng',expenseComposition(rows))}${panel('Chi tiết dòng tiền','Số liệu từ các giao dịch đã ghi',trendTable(),'<button class="text-button" data-action="print">' + Icons('print') + ' In báo cáo</button>')}${panel('Gợi ý điều chỉnh','Các quy tắc minh bạch, không sử dụng mô hình AI',insightCards())}</div>`;
+  if (page === 'reports') {
+    view.innerHTML = metrics(rows) + assistantPanel() + `<div class="dashboard-grid">${panel('Xu hướng thu chi','6 tháng tính đến ' + monthText(month),cashflowChart() + forecastBox(),legend)}${panel('Tiền của bạn đi đâu?','Tỷ trọng các khoản chi trong tháng',expenseComposition(rows))}${panel('Chi tiết dòng tiền','Số liệu từ các giao dịch đã ghi',trendTable(),'<button class="text-button" data-action="print">' + Icons('print') + ' In báo cáo</button>')}${panel('Gợi ý điều chỉnh','Các quy tắc minh bạch, không sử dụng mô hình AI',insightCards())}</div>`;
+    bindAssistantPanel();
+  }
   if (page === 'profile') { view.innerHTML = profileView(); bindProfileForm(); }
   if (page === 'settings') { view.innerHTML = settingsView(); loadAudit(); }
 }
@@ -451,6 +505,191 @@ function filteredRows() {
     (r.note + ' ' + r.category).toLocaleLowerCase('vi').includes(query));
   return rows.sort((a,b) => sort.startsWith('amount') ? (sort.endsWith('desc') ? b.amount-a.amount : a.amount-b.amount) : (sort.endsWith('desc') ? b.date.localeCompare(a.date) : a.date.localeCompare(b.date)));
 }
+
+function commandControls(reply) {
+  if (reply.undoToken) return '<button type="button" data-command="undo" class="secondary">Hoàn tác</button>';
+  if (!reply.token) return '';
+  const choices = reply.choices?.length ? `<label class="field">Chọn câu trả lời
+    <select id="command-choice"><option value="">Chọn một mục</option>${reply.choices.map(c =>
+      `<option value="${esc(c.id)}">${esc(c.label)}</option>`).join('')}</select></label>` : '';
+  const password = reply.passwordRequired ? '<label class="field">Mật khẩu hiện tại để xác nhận xóa<input id="command-password" type="password" autocomplete="current-password"></label>' : '';
+  const submit = reply.waiting ? '' : `<button type="button" class="${reply.destructive ? 'danger' : 'primary'}" data-command="confirm">${reply.destructive ? 'Xác nhận xóa' : 'Xác nhận'}</button>`;
+  return `<div class="command-preview">${choices}${password}<div class="plan-actions">
+    <button class="secondary" type="button" data-command="cancel">Hủy</button>${submit}</div></div>`;
+}
+
+function bindCommandControls(thread,entry) {
+  const choice = $('command-choice');
+  if (choice) choice.onchange = () => {
+    if (listening) { choice.value = ''; return; }
+    if (choice.value) askAssistant(choice.selectedOptions[0].textContent.slice(0,240),choice.value);
+  };
+  thread.onclick = async event => {
+    const button = event.target.closest('[data-command]');
+    if (!button || activeCommand || entry.pending || listening) return;
+    const action = button.dataset.command;
+    const reply = entry.reply;
+    const chats = assistantChats;
+    const token = action === 'undo' ? reply.undoToken : reply.token;
+    const password = action === 'confirm' ? $('command-password')?.value : undefined;
+    let spoken;
+    activeCommand = true;
+    entry.pending = true;
+    renderAssistantThread();
+    try {
+      const result = await Api.request('assistant/' + action,'POST',{token,password});
+      if (chats !== assistantChats) return;
+      if (result.state) {
+        state = result.state;
+        revision = result.revision;
+      }
+      const message = {undo:'Đã hoàn tác thay đổi.',cancel:'Đã hủy yêu cầu.',confirm:'Đã cập nhật sổ.'}[action];
+      entry.reply = {mode:'local',message,facts:[],undoToken:result.undoToken};
+      spoken = message;
+      if (!['assistant','reports'].includes(page)) toast(message);
+    } catch (error) {
+      if (chats !== assistantChats) return;
+      if (error.status === 401) return showAuth(false,'Phiên đã hết hạn. Vui lòng đăng nhập lại.');
+      if (error.status === 409) {
+        entry.reply = {message:error.message,mode:'local',facts:[]};
+        if (error.payload?.state) {
+          state = error.payload.state;
+          revision = error.payload.revision;
+        }
+      } else toast(error.message);
+    } finally {
+      activeCommand = false;
+      entry.pending = false;
+      if (chats === assistantChats) {
+        render();
+        if (voiceAvailable && spoken && ['assistant','reports'].includes(page)) speakReply(spoken);
+      }
+    }
+  };
+}
+
+function assistantPanel() {
+  const prompts = assistantPrompts.slice(0, page === 'reports' ? 5 : undefined).map(question => `<button type="button" class="secondary" data-assistant-prompt>${esc(question)}</button>`).join('');
+  const aiControl = user.assistantAiEnabled ? `<label class="assistant-ai">
+    <input type="checkbox" id="assistant-ai"${assistantUseAi ? ' checked' : ''}>
+    <span>Dùng GPT-6 Luna để hiểu câu hỏi<small>Câu hỏi được gửi tới OpenAI sau khi Ví Nhỏ che email, số và chuỗi giống khóa API. Số liệu sổ được tính trong Ví Nhỏ.</small></span>
+  </label>` : '';
+  return panel('Trợ lý tài chính', `Sổ tài chính · Tháng báo cáo ${monthText(month)}`, `
+    ${voiceAvailable ? `<div class="voice-tools">
+      <label class="checkbox"><input type="checkbox" id="assistant-read">Đọc phản hồi</label>
+      <small>Nhận dạng giọng nói có thể gửi âm thanh tới dịch vụ của trình duyệt.</small>
+    </div>` : '<p role="status">Chưa tải được tính năng giọng nói. Bạn vẫn có thể gõ câu hỏi. Hãy khởi động lại máy chủ Ví Nhỏ và tải lại trang để dùng bản mới.</p>'}
+    <div class="assistant-thread" id="assistant-thread" role="log" aria-label="Hỏi đáp tài chính" tabindex="0"></div>
+    <details class="command-examples" open><summary>Gợi ý câu hỏi và lệnh</summary>
+      <div class="assistant-prompts" aria-label="Câu hỏi gợi ý">${prompts}</div>
+      <div class="assistant-prompts">${['Chuyển 50.000 từ MB sang MoMo','Thêm tôi nợ bạn A 1 triệu đồng','Ăn sáng 35 nghìn','Xóa nợ cũ của tôi','Mở trang báo cáo'].map(q =>
+        `<button type="button" class="secondary" data-example>${q}</button>`).join('')}</div>
+    </details>
+    <form id="assistant-form" class="assistant-form">
+      <label class="field">Câu hỏi<input id="assistant-question" name="question" type="text" maxlength="240" required
+        autocomplete="off" placeholder="Nhập câu hỏi hoặc lệnh…"></label>
+      ${voiceAvailable ? voiceControls() : ''}
+      <button type="submit" class="primary" id="assistant-send">Gửi</button>
+      <small id="voice-status" role="status">${voiceAvailable ? 'Bấm micro để nói. Mọi thay đổi đều cần bạn xác nhận.' : ''}</small>
+      ${aiControl}
+    </form>${page === 'reports' ? jump('assistant','Mở trợ lý') : ''}`, '', 'assistant-panel');
+}
+
+function assistantGoalPreview(goals) {
+  const cards = goals.map(goal => {
+    const status = goal.remaining === 0 ? 'Đã hoàn thành' : `${number(goal.percent)}% · Còn ${money(goal.remaining)}`;
+    return `<div><dt>${esc(goal.name)}</dt><dd>Đã dành ${esc(money(goal.saved))} / ${esc(money(goal.target))}</dd>
+      <dd class="assistant-goal-status">${esc(status)}</dd></div>`;
+  }).join('');
+  return `${cards ? `<dl class="assistant-facts assistant-goals">${cards}</dl>` : ''}
+    <div class="assistant-goals-link">${jump('goals', 'Xem mục tiêu tiết kiệm')}</div>`;
+}
+
+function renderAssistantThread() {
+  const thread = $('assistant-thread');
+  if (!thread) return;
+  const entries = assistantChats.get(month) ?? [];
+  const modeLabels = {
+    ai: 'Đã dùng GPT-6 Luna để hiểu câu hỏi',
+    local: 'Phân tích tại chỗ',
+    fallback: 'AI chưa phản hồi. Đã dùng phân tích tại chỗ.',
+    limited: 'Đã đến giới hạn hỏi AI. Đã dùng phân tích tại chỗ.'
+  };
+  thread.innerHTML = entries.map(entry => {
+    const {reply} = entry;
+    let content = '<p>Đang đọc sổ tài chính…</p>';
+    if (entry.error) content = `<p class="assistant-error">${esc(entry.error)}</p>`;
+    if (reply) {
+      const facts = reply.facts.length ? `<dl class="assistant-facts">${reply.facts.map(item =>
+        `<div><dt>${esc(item.label)}</dt><dd>${esc(money(item.amount))}</dd></div>`).join('')}</dl>` : '';
+      const goals = reply.goals ? assistantGoalPreview(reply.goals) : '';
+      const controls = entry === entries.at(-1) && !entry.pending ? commandControls(reply) : '';
+      content = `<p>${esc(reply.message)}</p>${facts}${goals}${controls}<small class="assistant-source">${esc(modeLabels[reply.mode] || '')}</small>`;
+    }
+    return `<article class="assistant-turn"><p class="assistant-question">${esc(entry.question)}</p>
+      <div class="assistant-reply">${content}</div></article>`;
+  }).join('');
+  bindCommandControls(thread,entries.at(-1));
+  thread.scrollTop = thread.scrollHeight;
+  const pending = entries.at(-1)?.pending === true;
+  $('assistant-send').disabled = pending || Boolean(listening);
+  if (voiceAvailable) $('assistant-mic').disabled = pending || !(window.SpeechRecognition || window.webkitSpeechRecognition);
+  $('assistant-question').disabled = pending;
+  $('assistant-question').placeholder = entries.at(-1)?.reply?.waiting ? 'Trả lời câu hỏi ở trên…' : 'Nhập câu hỏi hoặc lệnh…';
+  for (const button of $('view').querySelectorAll('[data-assistant-prompt]')) button.disabled = pending;
+}
+
+async function askAssistant(question,choice) {
+  const selectedMonth = month;
+  const chats = assistantChats;
+  const entries = chats.get(selectedMonth) ?? [];
+  if (!question || entries.at(-1)?.pending || activeCommand || listening) return;
+  const last = entries.at(-1)?.reply;
+  const context = last?.waiting ? last.token : undefined;
+  if (last?.token && /^(?:hủy|huỷ|huy)(?: lệnh)?[.!]?$/iu.test(question)) {
+    $('assistant-question').value = '';
+    return $('assistant-thread').querySelector('[data-command="cancel"]')?.click();
+  }
+  if (last?.token && !last.waiting) return toast('Hãy xác nhận hoặc hủy bản xem trước trước khi gửi lệnh khác.');
+  const entry = {question, pending: true};
+  chats.set(selectedMonth, [...entries.slice(-4), entry]);
+  $('assistant-question').value = '';
+  renderAssistantThread();
+  try {
+    entry.reply = await Api.request('assistant/ask', 'POST', {month: selectedMonth, question, context, choice,
+      useAi: user.assistantAiEnabled === true && assistantUseAi});
+    if (chats === assistantChats && month === selectedMonth && ['reports','assistant'].includes(page)) {
+      if (entry.reply.page && Object.hasOwn(pageInfo,entry.reply.page)) go(entry.reply.page);
+      else if (voiceAvailable) speakReply([entry.reply.message,...entry.reply.facts.map(f => f.label + ' ' + f.amount + ' đồng')].join('. '));
+    }
+  } catch (error) {
+    if (chats === assistantChats && error.status === 401) {
+      showAuth(false, 'Phiên đã hết hạn. Vui lòng đăng nhập lại.');
+    }
+    entry.error = error.message;
+  } finally {
+    entry.pending = false;
+    if (chats === assistantChats && ['reports','assistant'].includes(page) && month === selectedMonth) renderAssistantThread();
+  }
+}
+
+function bindAssistantPanel() {
+  const input = $('assistant-question');
+  if (voiceAvailable) bindVoice(input);
+  for (const button of $('view').querySelectorAll('[data-example]')) {
+    button.onclick = () => { input.value = button.textContent; input.focus(); };
+  }
+  $('assistant-form').onsubmit = event => {
+    event.preventDefault();
+    askAssistant(input.value.trim());
+  };
+  const ai = $('assistant-ai');
+  if (ai) ai.onchange = () => { assistantUseAi = ai.checked; };
+  for (const button of $('view').querySelectorAll('[data-assistant-prompt]')) {
+    button.onclick = () => askAssistant(button.textContent);
+  }
+  renderAssistantThread();
+}
 function renderTable() {
   const rows = filteredRows();
   const pages = Math.max(1,Math.ceil(rows.length/10));
@@ -462,7 +701,7 @@ function goalCards() {
   if (!state.goals.length) return panel('Gieo một mục tiêu mới','Điều bạn muốn thực hiện tiếp theo là gì?',empty('Một chuyến đi, một chiếc laptop, hay quỹ dự phòng?', 'Tạo mục tiêu đầu tiên và chia nhỏ hành trình tiết kiệm.', 'target'));
   return `<div class="cards-grid">${state.goals.map(g => {
     const status = Wallet.goalProgress(g,today());
-    return `<article class="goal-card"><div class="budget-top"><span class="item-icon">${Icons('target')}</span><div><button class="icon-button" data-action="edit-goal" data-id="${esc(g.id)}" aria-label="Sửa mục tiêu ${esc(g.name)}">${Icons('edit')}</button><button class="icon-button delete" data-action="delete-goal" data-id="${esc(g.id)}" aria-label="Xóa mục tiêu ${esc(g.name)}">${Icons('trash')}</button></div></div><h3>${esc(g.name)}</h3><p>Thời hạn ${dateText(g.deadline)}</p><strong class="goal-value">${money(g.saved)} <span class="goal-sub">/ ${money(g.target)}</span></strong><progress max="100" value="${Math.min(100,status.percent)}" aria-label="Đã đạt ${status.percent}% mục tiêu"></progress><div class="budget-meta"><span>${number(status.percent)}% hoàn thành</span><span>Còn ${money(status.remaining)}</span></div><div class="alert info">${Icons('sprout')}<span>${status.remaining <= 0 ? 'Bạn đã hoàn thành mục tiêu. Chúc mừng!' : g.deadline < today() ? 'Đã qua thời hạn. Bạn có thể điều chỉnh kế hoạch.' : 'Cần khoảng ' + money(status.monthlyNeeded) + '/tháng để theo kịp kế hoạch.'}</span></div><button class="primary" data-action="contribute" data-id="${esc(g.id)}">${Icons('plus')} Cập nhật tích lũy</button></article>`;
+    return `<article class="goal-card"><div class="budget-top"><span class="item-icon">${Icons('target')}</span><div><button class="icon-button" data-action="edit-goal" data-id="${esc(g.id)}" aria-label="Sửa mục tiêu ${esc(g.name)}">${Icons('edit')}</button><button class="icon-button delete" data-action="delete-goal" data-id="${esc(g.id)}" aria-label="Xóa mục tiêu ${esc(g.name)}">${Icons('trash')}</button></div></div><h3>${esc(g.name)}</h3><p>Thời hạn ${dateText(g.deadline)}</p><strong class="goal-value">${money(g.saved)} <span class="goal-sub">/ ${money(g.target)}</span></strong><progress max="100" value="${Math.min(100,status.percent)}" aria-label="Đã đạt ${status.percent}% mục tiêu"></progress><div class="budget-meta"><span>${number(status.percent)}% hoàn thành</span><span>Còn ${money(status.remaining)}</span></div><div class="alert info">${Icons('sprout')}<span>${status.remaining <= 0 ? 'Bạn đã hoàn thành mục tiêu. Chúc mừng!' : g.deadline < today() ? 'Đã qua thời hạn. Bạn có thể điều chỉnh kế hoạch.' : 'Cần khoảng ' + money(status.monthlyNeeded) + '/tháng để theo kịp kế hoạch.'}</span></div><button class="primary" data-action="contribute" data-id="${esc(g.id)}">${Icons('swap')} Cập nhật tích lũy</button><button class="text-button" data-action="goal-history" data-id="${esc(g.id)}">Lịch sử tích lũy</button></article>`;
   }).join('')}</div>`;
 }
 
@@ -486,6 +725,14 @@ function profileView() {
       : `<p class="profile-note">Xác minh email để tăng độ tin cậy cho tài khoản.</p><button id="verify-email" class="secondary" type="button" data-action="verify-email">${Icons('shield')} Gửi mã xác minh</button>`;
   const accountId = user.isDemo ? '' : `<details><summary>Mã tài khoản Ví Nhỏ</summary><label class="field">Mã để cấu hình kết nối<input readonly value="${esc(user.id)}"></label></details>`;
   return `<div class="settings-grid profile-grid">
+    ${user.canInvite ? panel('Chia sẻ sổ cho nhóm','Mỗi người nhận một bản sao riêng để thử trong tối đa 24 giờ.',`
+      <form id="team-invite" class="profile-form">
+        <p>Người có mã xem và có thể lưu toàn bộ số dư, ghi chú, công nợ và lịch sử giao dịch đã nhập, kể cả MB. Họ không thể sửa sổ gốc hay đồng bộ ngân hàng.</p>
+        <label class="field">Mật khẩu hiện tại<input name="password" type="password" autocomplete="current-password" required></label>
+        <div class="error" role="alert"></div>
+        <button class="secondary" type="submit">Tạo mã chia sẻ dùng một lần</button>
+        <label class="field" id="invite-output" hidden>Mã có hiệu lực 10 phút, đến khi bạn đăng xuất hoặc sửa sổ<input readonly autocomplete="off"></label>
+      </form>`) : ''}
     ${panel('Hồ sơ cá nhân','Thông tin hiển thị trong không gian của bạn',`<form id="profile-form" class="profile-form"><label class="field">Họ tên<input name="name" autocomplete="name" maxlength="80" required value="${esc(user.name)}"></label><label class="field">Số điện thoại (không bắt buộc)<input name="phone" type="tel" autocomplete="tel" maxlength="30" value="${esc(user.phone || '')}" placeholder="Ví dụ: 090 123 4567"></label><label class="field">Giới thiệu ngắn (không bắt buộc)<textarea name="bio" maxlength="300" rows="5" placeholder="Một vài điều về mục tiêu tài chính của bạn…">${esc(user.bio || '')}</textarea><small>Tối đa 300 ký tự.</small></label><div class="error" role="alert"></div><div class="settings-actions"><button class="primary" type="submit">Lưu hồ sơ</button><button class="secondary" type="button" data-action="refresh-profile">Tải lại hồ sơ</button></div></form>`)}
     ${panel('Email đăng nhập','Email đăng nhập được giữ cố định trong phiên bản này',`<div class="profile-email"><label class="field">Email<input type="email" readonly value="${esc(user.email)}" aria-label="Email đăng nhập chỉ đọc"></label>${verified}${emailActions}</div>`)}
     ${panel('Bảo mật mật khẩu','Các thay đổi quan trọng luôn cần xác minh qua email',user.isDemo ? '<p>Tài khoản demo không có mật khẩu có thể quản lý.</p>' : `<p>Đổi mật khẩu sẽ đăng xuất tài khoản khỏi tất cả thiết bị, kể cả thiết bị này. Bạn cần mật khẩu hiện tại và mã xác minh gửi qua email.</p><div class="settings-actions"><button class="secondary" data-action="change-password">${Icons('shield')} Đổi mật khẩu</button></div>`)}
@@ -494,6 +741,14 @@ function profileView() {
 }
 
 function bindProfileForm() {
+  if ($('team-invite')) bindForm('team-invite',async fields => {
+    const output = $('invite-output');
+    output.hidden = true;
+    $('team-invite').reset();
+    const result = await Api.request('team/invite','POST',{password:fields.get('password')});
+    output.querySelector('input').value = result.code;
+    output.hidden = false;
+  });
   bindForm('profile-form', async fields => {
     const payload = {name: fields.get('name').trim(), phone: fields.get('phone').trim(), bio: fields.get('bio').trim()};
     if (!payload.name || payload.name.length > 80) throw new Error('Tên phải có từ 1 đến 80 ký tự.');
@@ -513,7 +768,7 @@ function settingsView() {
   return `<div class="settings-grid">${panel('Tài khoản của bạn','Dữ liệu được phân tách theo tài khoản',`<div class="account-detail"><div><span>Họ tên</span><strong>${esc(user.name)}</strong></div><div><span>Email</span><strong>${esc(user.email)}</strong></div><div><span>Trạng thái email</span><strong>${user.emailVerified ? 'Đã xác minh' : 'Chưa xác minh'}</strong></div><div><span>Giao dịch</span><strong>${state.transactions.length}</strong></div><div><span>Phiên bản dữ liệu</span><strong>${revision}</strong></div></div><div class="settings-actions"><button class="primary" data-action="go" data-id="profile">${Icons('shield')} Mở hồ sơ</button><button class="secondary" data-action="logout">${Icons('logout')} Đăng xuất</button><button class="secondary" data-action="refresh">${Icons('repeat')} Tải dữ liệu mới nhất</button></div>`)}
     ${panel('Sao lưu & khôi phục','JSON lưu sổ thu chi. CSV xuất giao dịch đang lọc.',`<p>Để chuyển cả tài khoản và dấu chống nhập trùng MB, dùng lệnh sao lưu SQLite trong README.</p><div class="settings-actions"><button class="primary" data-action="backup">${Icons('download')} Sao lưu JSON</button><button class="secondary" data-action="import">${Icons('upload')} Khôi phục JSON</button><input type="file" id="import-file" accept=".json,application/json" hidden></div>`)}
     ${panel('Dữ liệu mẫu & dữ liệu cũ','Bạn luôn được xem lại trước khi thay thế dữ liệu',`<p>Bộ mô phỏng bao gồm 6 tháng thu chi, ngân sách và mục tiêu. Sổ phiên bản cũ được nhập từ trình duyệt này và giữ nguyên khoản thu, chi.</p><div class="settings-actions"><button class="secondary" data-action="seed">${Icons('sprout')} Nạp dữ liệu mẫu</button><button class="secondary" data-action="legacy">Nhập sổ phiên bản cũ</button><button class="danger" data-action="clear">Xóa dữ liệu sổ</button></div>`)}
-    ${panel('Quyền riêng tư & giới hạn','Một prototype minh bạch về khả năng của mình',`<p>Mật khẩu được băm bằng scrypt. Phiên đăng nhập dùng cookie HttpOnly. Dữ liệu thu chi nằm trong SQLite trên máy chủ chạy ứng dụng; chưa mã hóa nội dung cơ sở dữ liệu.</p><p>${ledgerCopy}</p><details><summary>Dòng tiền ròng khác số dư ngân hàng thế nào?</summary><p>Dòng tiền ròng = khoản thu − khoản chi đã ghi trong tháng. Chưa có số dư đầu kỳ, nên không thể xem đây là số tiền thực có trong ngân hàng.</p></details><details><summary>Tại sao số liệu mục tiêu không thay đổi thu chi?</summary><p>Mục tiêu là cách theo dõi số tiền đã dành riêng. Tự động ghi khoản chi khi phân bổ tiền sẽ làm sai dòng tiền, vì tiền chưa thực sự được chi.</p></details><details><summary>Khi hai tab cùng sửa dữ liệu?</summary><p>Máy chủ kiểm tra số phiên bản. Nếu có thay đổi mới, thao tác cũ bị từ chối và ứng dụng tải lại sổ để tránh ghi đè.</p></details>`)}
+    ${panel('Quyền riêng tư & giới hạn','Một prototype minh bạch về khả năng của mình',`<p>Mật khẩu được băm bằng scrypt. Phiên đăng nhập dùng cookie HttpOnly. Dữ liệu thu chi nằm trong SQLite trên máy chủ chạy ứng dụng; chưa mã hóa nội dung cơ sở dữ liệu.</p><p>${ledgerCopy}</p><details><summary>Dòng tiền ròng khác số dư ngân hàng thế nào?</summary><p>Dòng tiền ròng = khoản thu − khoản chi đã ghi trong tháng. Số dư ví tính cả số dư đầu kỳ, chuyển nội bộ và tiền gốc vay. Bạn có thể đối chiếu với sao kê trong Ví của tôi.</p></details><details><summary>Tại sao số liệu mục tiêu không thay đổi thu chi?</summary><p>Mục tiêu là cách theo dõi số tiền đã dành riêng. Tự động ghi khoản chi khi phân bổ tiền sẽ làm sai dòng tiền, vì tiền chưa thực sự được chi.</p></details><details><summary>Khi hai tab cùng sửa dữ liệu?</summary><p>Máy chủ kiểm tra số phiên bản. Nếu có thay đổi mới, thao tác cũ bị từ chối và ứng dụng tải lại sổ để tránh ghi đè.</p></details>`)}
     ${panel('Bảo mật tài khoản','Quyền kiểm soát dữ liệu của chính bạn',`<p>Đổi mật khẩu yêu cầu mã email và sẽ đăng xuất tất cả thiết bị. Xóa tài khoản xóa vĩnh viễn toàn bộ dữ liệu trên máy chủ.</p><div class="settings-actions">${user.isDemo ? '' : `<button class="secondary" data-action="change-password">${Icons('shield')} Đổi mật khẩu</button>`}<button class="danger" data-action="delete-account">${Icons('trash')} Xóa tài khoản</button></div>`)}
     ${panel('Lịch sử hoạt động','Các lần thay đổi dữ liệu gần đây','<ul class="audit-list" id="audit-list"><li>Đang tải lịch sử…</li></ul>')}
     ${panel('Hồ sơ dự án FinTech','Đề tài: Hệ thống quản lý tài chính cá nhân',`<p>Báo cáo, slide thuyết trình, thiết kế và kịch bản demo được lưu trong thư mục docs của mã nguồn.</p><div class="settings-actions"><a class="secondary" href="https://github.com/lammmchrollo/vi_nho_CNTC/blob/main/docs/report.md" target="_blank" rel="noopener">${Icons('report')} Đọc báo cáo</a><a class="secondary" href="https://github.com/lammmchrollo/vi_nho_CNTC/blob/main/docs/presentation.md" target="_blank" rel="noopener">${Icons('chart')} Mở slide</a></div>`)}</div>`;
@@ -521,6 +776,11 @@ function settingsView() {
 async function loadAudit() {
   const labels = {
     register: 'Tạo tài khoản', login: 'Đăng nhập', demo: 'Tạo sổ mô phỏng', update: 'Cập nhật sổ',
+    assistant_transfer:'Trợ lý · Chuyển ví', assistant_borrow:'Trợ lý · Ghi vay', assistant_lend:'Trợ lý · Cho vay',
+    assistant_pay:'Trợ lý · Trả gốc', assistant_collect:'Trợ lý · Thu gốc', assistant_removeDebt:'Trợ lý · Xử lý nợ',
+    assistant_income:'Trợ lý · Ghi thu', assistant_expense:'Trợ lý · Ghi chi', assistant_edit:'Trợ lý · Sửa giao dịch',
+    assistant_remove:'Trợ lý · Xóa giao dịch', assistant_goal:'Trợ lý · Tạo mục tiêu', assistant_save:'Trợ lý · Tích lũy',
+    assistant_withdraw:'Trợ lý · Rút quỹ', assistant_budget:'Trợ lý · Ngân sách', assistant_undo:'Trợ lý · Hoàn tác',
     state_update: 'Cập nhật sổ', logout: 'Đăng xuất', password_change: 'Đổi mật khẩu',
     transaction_created: 'Thêm giao dịch', transaction_updated: 'Sửa giao dịch', transaction_deleted: 'Xóa giao dịch',
     bank_import: 'Nhập giao dịch MB'
@@ -560,10 +820,13 @@ function bindForm(id, handler) {
 }
 
 function transactionDialog(existing) {
+  const book = Finance.ledger(state);
   const id = existing?.id || uid();
+  if (book.history.some(e => e.tx === id) || book.payments.some(p => p.tx === id)) return toast('Giao dịch đã gắn với quỹ hoặc công nợ.');
+  const account = existing ? Finance.accountOf(existing,book) : 'cash';
   const type = existing?.type || 'out';
   const date = existing?.date || (today().startsWith(month) ? today() : month + '-01');
-  openDialog(existing ? 'Điều chỉnh giao dịch' : 'Thêm giao dịch mới', `<form id="tx-form">${existing ? '' : '<label class="field quick-field">Nhập nhanh<input id="quick-entry" maxlength="200" autocomplete="off" placeholder="Ví dụ: ăn trưa 35k · grab 50k hôm qua · +3tr lương"><small id="quick-hint">Gõ như ghi chú; ứng dụng tự điền số tiền, danh mục và ngày. Bạn vẫn kiểm tra trước khi lưu.</small></label>'}<div class="form-grid"><label class="field">Loại giao dịch<select name="type">${options(['out','in'],type).replace('>out<','>Khoản chi<').replace('>in<','>Khoản thu<')}</select></label>${amountField('Số tiền (VND)',existing?.amount)}<label class="field">Danh mục<select name="category">${options(type === 'out' ? Wallet.expenses : Wallet.income,existing?.category)}</select></label>${dateField('Ngày giao dịch','date',date)}<label class="field wide">Ghi chú<input name="note" maxlength="100" placeholder="Ví dụ: Ăn trưa, lương tháng…" value="${esc(existing?.note)}"></label></div>${errorMarkup}${actions('Lưu giao dịch')}</form>`);
+  openDialog(existing ? 'Điều chỉnh giao dịch' : 'Thêm giao dịch mới', `<form id="tx-form">${existing ? '' : '<label class="field quick-field">Nhập nhanh<input id="quick-entry" maxlength="200" autocomplete="off" placeholder="Ví dụ: ăn trưa 35k · grab 50k hôm qua · +3tr lương"><small id="quick-hint">Gõ như ghi chú; ứng dụng tự điền số tiền, danh mục và ngày. Bạn vẫn kiểm tra trước khi lưu.</small></label>'}<div class="form-grid"><label class="field">Loại giao dịch<select name="type">${options(['out','in'],type).replace('>out<','>Khoản chi<').replace('>in<','>Khoản thu<')}</select></label>${amountField('Số tiền (VND)',existing?.amount)}<label class="field">Danh mục<select name="category">${options(type === 'out' ? Wallet.expenses : Wallet.income,existing?.category)}</select></label>${dateField('Ngày giao dịch','date',date)}${accountField('Ví','account',account,existing?.source === 'mb')}<label class="field wide">Ghi chú<input name="note" maxlength="100" placeholder="Ví dụ: Ăn trưa, lương tháng…" value="${esc(existing?.note)}"></label></div>${errorMarkup}${actions('Lưu giao dịch')}</form>`);
   const form = $('tx-form');
   form.elements.type.onchange = event => { form.elements.category.innerHTML = options(event.target.value === 'in' ? Wallet.income : Wallet.expenses); };
   $('quick-entry')?.addEventListener('input', event => {
@@ -578,8 +841,15 @@ function transactionDialog(existing) {
   });
   bindForm('tx-form', async fields => {
     const row = {id,type:fields.get('type'),category:fields.get('category'),amount:Number(fields.get('amount')),date:fields.get('date'),note:fields.get('note').trim()};
-    await saveWallet('transactions', existing ? 'PATCH' : 'POST', {transaction: row},
-      existing ? 'Đã cập nhật giao dịch.' : 'Đã ghi nhận giao dịch mới.');
+    const selected = fields.get('account') ?? account;
+    const message = existing ? 'Đã cập nhật giao dịch.' : 'Đã ghi nhận giao dịch mới.';
+    if (selected !== account) {
+      const next = planningState();
+      assignAccount(next.finance,id,selected);
+      if (existing) Object.assign(next.transactions.find(item => item.id === id),row);
+      else next.transactions.push(row);
+      await commit(next,message);
+    } else await saveWallet('transactions', existing ? 'PATCH' : 'POST', {transaction: row}, message);
     month = row.date.slice(0,7); tablePage = 1;
     $('dialog').close(); render();
   });
@@ -619,21 +889,60 @@ function renderBankPreview(review, result) {
     review.innerHTML = range + notes + '<p>Chưa có giao dịch mới để ghi vào sổ.</p>';
     return;
   }
-  const list = rows.map(row => `<label class="bank-row">
+  const list = rows.map(row => `<div class="bank-entry"><label class="bank-row">
     <input type="checkbox" name="tx" value="${esc(row.id)}">
     <span><strong>${esc(row.note || 'Giao dịch MB')}</strong><small>${dateText(row.date)} · ${row.type === 'in' ? 'Tiền vào' : 'Tiền ra'}</small>
     ${row.similar ? '<small class="bank-match">Có khoản cùng ngày, chiều và số tiền trong sổ</small>' : ''}</span>
     <strong class="amount ${row.type}">${row.type === 'in' ? '+' : '−'}${money(row.amount)}</strong>
-  </label>`).join('');
+  </label><label class="field">Danh mục ${row.type === 'in' ? 'thu' : 'chi'}
+    <select name="cat-${esc(row.id)}">${options(row.type === 'in' ? Wallet.income : Wallet.expenses,row.category)}</select>
+  </label></div>`).join('');
   review.innerHTML = range + notes + `<form id="bank-confirm"><fieldset class="bank-list">
-    <legend>Chọn giao dịch để ghi sổ</legend><div>${list}</div></fieldset>
-    ${errorMarkup}<div class="dialog-actions"><button class="primary" type="submit">Ghi vào sổ</button></div></form>`;
+    <legend>Chọn giao dịch và kiểm tra danh mục</legend>
+    <label class="checkbox bank-select-all"><input id="bank-all" type="checkbox">Chọn tất cả
+      <span id="bank-count"></span></label>
+    <div>${list}</div></fieldset>
+    ${errorMarkup}<div class="dialog-actions">
+      <button class="secondary" type="button" id="bank-import-all">Nhập tất cả (${rows.length})</button>
+      <button class="primary" type="submit">Ghi vào sổ</button>
+    </div></form>`;
+  const form = $('bank-confirm');
+  const all = $('bank-all');
+  const boxes = [...form.querySelectorAll('[name="tx"]')];
+  function updateSelection() {
+    const count = boxes.filter(box => box.checked).length;
+    all.checked = count === boxes.length;
+    all.indeterminate = count > 0 && count < boxes.length;
+    $('bank-count').textContent = `Đã chọn ${count}/${boxes.length}`;
+    form.querySelector('.error').textContent = '';
+  }
+  function selectAll(checked) {
+    for (const box of boxes) box.checked = checked;
+    updateSelection();
+  }
+  all.onchange = () => selectAll(all.checked);
+  for (const box of boxes) box.onchange = updateSelection;
+  $('bank-import-all').onclick = () => {
+    selectAll(true);
+    form.requestSubmit();
+  };
+  updateSelection();
   bindForm('bank-confirm', async fields => {
     const ids = fields.getAll('tx');
     if (!ids.length) throw new Error('Hãy chọn ít nhất một giao dịch.');
     const selected = rows.find(row => ids.includes(row.id));
-    const saved = await saveWallet('bank/import', 'POST', {previewId, ids},
-      response => response.imported ? `Đã ghi ${response.imported} giao dịch MB.` : 'Các giao dịch đã được ghi trước đó.');
+    const changes = rows.filter(row => ids.includes(row.id) && fields.get('cat-' + row.id) !== row.category);
+    const categories = Object.fromEntries(changes.map(row => [row.id,fields.get('cat-' + row.id)]));
+    const controls = [form.querySelector('fieldset'), $('bank-import-all'), $('bank-load').querySelector('button')];
+    for (const control of controls) control.disabled = true;
+    let saved;
+    try {
+      saved = await saveWallet('bank/import', 'POST', {previewId, ids, ...(changes.length ? {categories} : {})},
+        response => response.imported ? `Đã ghi ${response.imported} giao dịch MB.` : 'Các giao dịch đã được ghi trước đó.');
+    } finally {
+      for (const control of controls) control.disabled = false;
+    }
+    if (!form.isConnected || !$('dialog').open) return;
     if (saved.imported) {
       month = selected.date.slice(0, 7);
       search = ''; typeFilter = 'all'; category = 'all'; sourceFilter = 'mb'; tablePage = 1;
@@ -666,7 +975,7 @@ function renderBankStatus() {
 }
 
 async function refreshBankStatus(refresh = false) {
-  if (!user?.bankEnabled || page !== 'transactions' || document.hidden || bankStatusRequest) return;
+  if (!user?.bankEnabled || !['transactions','home'].includes(page) || document.hidden || bankStatusRequest) return;
   const request = Api.request('bank/status', 'POST', {refresh});
   bankStatusRequest = request;
   renderBankStatus();
@@ -708,22 +1017,62 @@ function goalDialog(existing) {
   openDialog(existing ? 'Điều chỉnh mục tiêu' : 'Gieo một mục tiêu mới',`<form id="goal-form"><div class="form-grid"><label class="field wide">Tên mục tiêu<input name="name" maxlength="80" required value="${esc(existing?.name)}" placeholder="Ví dụ: Quỹ dự phòng, laptop mới…"></label>${amountField('Số tiền mục tiêu (VND)',existing?.target,'target')}${amountField('Đã tích lũy (VND)',existing?.saved ?? 0,'saved',0)}${dateField('Thời hạn dự kiến','deadline',existing?.deadline || defaultDeadline)}</div>${errorMarkup}${actions('Lưu mục tiêu')}</form>`);
   bindForm('goal-form',async fields => {
     const row = {id:existing?.id || uid(),name:fields.get('name').trim(),target:Number(fields.get('target')),saved:Number(fields.get('saved')),deadline:fields.get('deadline')};
-    const next = clone(state);
+    const next = planningState();
+    const delta = row.saved - (existing?.saved ?? 0);
+    if (delta) next.finance.history.push({goal:row.id,name:row.name,date:today(),delta,reason:existing ? 'Điều chỉnh' : 'Tạo quỹ',tx:null});
     next.goals = existing ? next.goals.map(r => r.id === row.id ? row : r) : [...next.goals,row];
     await commit(next,'Đã lưu mục tiêu tiết kiệm.');
     $('dialog').close();
   });
 }
 
+function goalSavedAfterChange(saved, operation, amount) {
+  if (!Wallet.validAmount(amount)) throw new Error('Nhập số tiền nguyên dương hợp lệ theo VND.');
+  const updated = saved + (operation === 'subtract' ? -amount : amount);
+  if (updated < 0) throw new Error(`Bạn có thể trừ tối đa ${money(saved)} đang có trong mục tiêu.`);
+  if (updated > Wallet.limit) throw new Error(`Số tích lũy tối đa là ${money(Wallet.limit)}.`);
+  return updated;
+}
+
 function contributeDialog(id) {
   const goal = state.goals.find(r => r.id === id);
   if (!goal) return;
-  openDialog('Thêm một bước đến mục tiêu',`<p class="dialog-body">${esc(goal.name)} · Đã tích lũy ${money(goal.saved)}. Khoản phân bổ này không tạo giao dịch thu chi.</p><form id="contribute-form">${amountField('Số tiền bổ sung (VND)')}${errorMarkup}${actions('Cập nhật tích lũy')}</form>`);
+  openDialog('Cập nhật tích lũy',`<p class="dialog-body">${esc(goal.name)} · Đã tích lũy ${money(goal.saved)}</p>
+    <form id="contribute-form">
+      <div class="form-grid">
+        <label class="field">Thao tác<select name="operation"><option value="add">Thêm tiền</option>
+          <option value="subtract">Trừ tiền đã dùng</option></select></label>
+        ${amountField()}
+      </div>
+      ${goalUseFields()}
+      <output class="alert info">${Icons('wallet')}<span>Số tích lũy sau cập nhật <strong id="goal-saved-preview">${money(goal.saved)}</strong></span></output>
+      ${errorMarkup}${actions('Cập nhật tích lũy')}
+    </form>`);
+  const form = $('contribute-form');
+  form.oninput = () => {
+    updateGoalUse(form);
+    const preview = $('goal-saved-preview');
+    const error = form.querySelector('.error');
+    error.textContent = '';
+    const {operation, amount} = form.elements;
+    try {
+      const saved = amount.value ? goalSavedAfterChange(goal.saved, operation.value, amount.valueAsNumber) : goal.saved;
+      preview.textContent = money(saved);
+    } catch (inputError) {
+      preview.textContent = '—';
+      error.textContent = inputError.message;
+    }
+  };
   bindForm('contribute-form',async fields => {
-    const next = clone(state);
-    const row = next.goals.find(r => r.id === id);
-    row.saved += Number(fields.get('amount'));
-    await commit(next,'Đã cập nhật tích lũy cho mục tiêu.');
+    const current = state.goals.find(row => row.id === id);
+    if (!current) throw new Error('Mục tiêu này đã được xóa.');
+    const operation = fields.get('operation');
+    const amount = Number(fields.get('amount'));
+    const saved = goalSavedAfterChange(current.saved, operation, amount);
+    const next = planningState();
+    applyContribution(next,current,fields,saved);
+    const message = operation === 'subtract' ? `Đã trừ ${money(amount)} khỏi mục tiêu.` : `Đã thêm ${money(amount)} vào mục tiêu.`;
+    await commit(next, message);
     $('dialog').close();
   });
 }
@@ -906,10 +1255,25 @@ function go(next) {
 async function handleAction(button) {
   const {action,id} = button.dataset;
   if (action === 'go') go(id);
+  if (action === 'edit-wallet') walletDialog(id);
+  if (action === 'archive-wallet') {
+    const next = planningState();
+    const account = next.finance.accounts.find(a => a.id === id);
+    if (!account.archived && Finance.snapshot(next,today()).balances.get(id) !== 0) throw new Error('Chuyển hết số dư trước khi lưu trữ ví.');
+    account.archived = !account.archived;
+    await commit(next);
+  }
+  if (action === 'transfer') transferDialog();
+  if (action === 'pay-debt') paymentDialog(id);
+  if (action === 'goal-history') goalHistory(id);
   if (action === 'bank') bankDialog();
   if (action === 'check-bank') await refreshBankStatus(true);
   if (action === 'edit-tx') transactionDialog(state.transactions.find(r => r.id === id));
   if (action === 'delete-tx') {
+    const book = Finance.ledger(state);
+    if (book.history.some(item => item.tx === id) || book.payments.some(item => item.tx === id)) {
+      return toast('Giao dịch đã gắn với quỹ hoặc công nợ.');
+    }
     const row = state.transactions.find(r => r.id === id);
     if (row) confirmAction('Xóa giao dịch?',`${esc(row.note || row.category)} · ${money(row.amount)}. Báo cáo và ngân sách sẽ được tính lại.`,
       () => saveWallet('transactions', 'DELETE', {id}, 'Đã xóa giao dịch.'), 'Xóa giao dịch', true);
@@ -961,7 +1325,7 @@ async function handleAction(button) {
   if (action === 'backup') download('vi-nho-sao-luu-' + today() + '.json',JSON.stringify({application:'Ví Nhỏ',exportedAt:new Date().toISOString(),state},null,2),'application/json');
   if (action === 'import') $('import-file').click();
   if (action === 'seed') confirmChange('Nạp bộ dữ liệu mô phỏng?', 'Sổ hiện tại sẽ được thay bằng bộ dữ liệu mẫu. Hãy sao lưu trước nếu có dữ liệu cần giữ.',() => Wallet.seed(today()),'Nạp dữ liệu mẫu',true,() => {month=today().slice(0,7);render();});
-  if (action === 'clear') confirmChange('Bắt đầu với sổ trống?', 'Tất cả giao dịch, ngân sách, mục tiêu và lịch định kỳ của tài khoản này sẽ bị xóa. Tài khoản đăng nhập vẫn được giữ. Chỉ có thể khôi phục bằng bản sao lưu của bạn.',() => ({version:2,demo:false,transactions:[],budgets:[],goals:[],recurring:[]}),'Xóa dữ liệu sổ',true);
+  if (action === 'clear') confirmChange('Bắt đầu với sổ trống?', 'Tất cả ví, công nợ, lịch sử tích lũy, giao dịch, ngân sách, mục tiêu và lịch định kỳ của tài khoản này sẽ bị xóa. Tài khoản đăng nhập vẫn được giữ. Chỉ có thể khôi phục bằng bản sao lưu của bạn.',() => ({version:2,demo:false,transactions:[],budgets:[],goals:[],recurring:[]}),'Xóa dữ liệu sổ',true);
   if (action === 'legacy') {
     try {
       const raw = localStorage.getItem('vi-nho-wallet-v1');
@@ -980,11 +1344,14 @@ async function handleAction(button) {
 hydrateIcons();
 document.querySelectorAll('[data-page]').forEach(button => { button.onclick = () => go(button.dataset.page); });
 $('add').onclick = () => {
-  if (page === 'budgets') budgetDialog();
+  if (page === 'wallets') walletDialog();
+  else if (page === 'debts') debtDialog();
+  else if (page === 'budgets') budgetDialog();
   else if (page === 'goals') goalDialog();
   else if (page === 'recurring') recurringDialog();
   else transactionDialog();
 };
+$('notices').onclick = showNotices;
 $('logout').onclick = logout;
 $('month').onchange = event => { if (Wallet.validMonth(event.target.value)) { month = event.target.value; tablePage = 1; } render(); };
 $('view').addEventListener('click',event => {

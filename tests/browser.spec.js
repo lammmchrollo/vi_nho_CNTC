@@ -146,6 +146,47 @@ test('demo hiển thị dashboard, báo cáo và responsive không tràn ngang',
   }
 });
 
+test('chatbox báo cáo trả lời trên điện thoại và giữ lịch sử riêng theo tháng', async ({page}) => {
+  await page.setViewportSize({width: 390, height: 844});
+  await openDemo(page);
+  await navigate(page, 'reports');
+  await expect(page.getByRole('heading', {name: 'Trợ lý tài chính'})).toBeVisible();
+  const period = page.locator('#month');
+  const initialMonth = await period.inputValue();
+  const thread = page.locator('#assistant-thread');
+  const cashflow = page.getByRole('button', {name: 'Tháng này mình thu chi ra sao?'});
+  await cashflow.click();
+  await expect(thread.locator('dd').first()).toContainText('8.500.000');
+  await expect(thread).toContainText('Phân tích tại chỗ');
+  const question = page.getByRole('textbox', {name: 'Câu hỏi'});
+  await question.fill('Ngân sách ăn uống còn bao nhiêu?');
+  await question.press('Enter');
+  await expect(thread.locator('.assistant-reply').last()).toContainText('Ăn uống');
+  await assertNoHorizontalOverflow(page);
+
+  await period.fill('2000-01');
+  await period.dispatchEvent('change');
+  await expect(thread).toBeHidden();
+  await cashflow.click();
+  await expect(thread).toContainText('Tháng 01/2000 chưa có giao dịch đã ghi.');
+  await period.fill(initialMonth);
+  await period.dispatchEvent('change');
+  await expect(thread.locator('.assistant-turn')).toHaveCount(2);
+  await expect(thread.locator('dd').first()).toContainText('8.500.000');
+
+  await question.fill('tôi có mục tiết kiệm nào không');
+  await question.press('Enter');
+  const reply = thread.locator('.assistant-reply').last();
+  await expect(reply).toContainText('hiện có 2 mục tiêu tiết kiệm');
+  await expect(reply).toContainText('Mua laptop mới');
+  await expect(reply).toContainText('6.000.000');
+  await expect(reply).toContainText('9.000.000');
+  await expect(reply).toContainText('Quỹ khẩn cấp');
+  await assertNoHorizontalOverflow(page);
+  await reply.getByRole('button', {name: 'Xem mục tiêu tiết kiệm'}).click();
+  await expect(page).toHaveURL(/#goals$/);
+});
+
 test('đăng ký bắt đầu bằng sổ trống, đăng xuất rồi đăng nhập vẫn giữ dữ liệu', async ({page}) => {
   const account = await register(page, 'persistence');
   await expect(page.locator('#mode-badge')).toHaveText('Sổ cá nhân');
@@ -256,7 +297,7 @@ test('xem trước MB, chọn giao dịch và hiển thị nguồn sau ghi sổ'
     date, amount: 25000, note: 'Giao dịch MB xem trước'};
   await page.route('**/api/bank/preview', route => route.fulfill({json: {
     previewId: 'test-preview', fromDate: date, toDate: date, account: '••••0017', recorded: 0, partial: false,
-    rows: [{...row, similar: false}]
+    rows: [{...row, similar: false}, {...row, id: 'casso-' + 'a'.repeat(64), type: 'out', note: 'Chi đi chợ', similar: true}]
   }}));
   await page.route('**/api/bank/import', route => {
     confirmations.push(route.request().postDataJSON());
@@ -271,16 +312,31 @@ test('xem trước MB, chọn giao dịch và hiển thị nguồn sau ghi sổ'
   await page.getByRole('button', {name: 'Ghi vào sổ'}).click();
   await expect(page.getByRole('alert')).toContainText('Hãy chọn ít nhất một giao dịch.');
   expect(confirmations).toHaveLength(0);
+  const all = page.getByRole('checkbox',{name:/Chọn tất cả/});
+  await all.check();
+  await expect(page.locator('#bank-count')).toHaveText('Đã chọn 2/2');
+  await all.uncheck();
   await checkbox.check();
+  await expect(page.locator('#bank-count')).toHaveText('Đã chọn 1/2');
   await page.getByRole('button', {name: 'Ghi vào sổ'}).click();
   await expect(page.locator('#dialog')).toBeHidden();
   expect(confirmations).toEqual([{previewId: 'test-preview', ids: [row.id], revision: 1}]);
   await expect(page.getByRole('combobox', {name: 'Nguồn giao dịch'})).toHaveValue('mb');
   await expect(page.locator('#table-results')).toContainText('Giao dịch MB xem trước');
   await expect(page.locator('#bank-status-text')).toHaveText('0 giao dịch MB chờ duyệt');
+  await page.getByRole('button', {name:'Nhập từ MB'}).click();
+  await page.getByRole('button', {name:'Tải giao dịch'}).click();
+  await page.getByRole('combobox',{name:'Danh mục thu'}).selectOption('Lương');
+  await page.getByRole('combobox',{name:'Danh mục chi'}).selectOption('Ăn uống');
+  await page.getByRole('button',{name:/Nhập tất cả/}).click();
+  await expect(page.locator('#dialog')).toBeHidden();
+  const outgoing = 'casso-' + 'a'.repeat(64);
+  expect(confirmations[1]).toEqual({previewId:'test-preview',revision:2,ids:[row.id,outgoing],
+    categories:{[row.id]:'Lương',[outgoing]:'Ăn uống'}});
+  expect(confirmations).toHaveLength(2);
 });
 
-test('tạo mục tiêu, cập nhật tích lũy rồi xóa', async ({page}) => {
+test('tạo mục tiêu, thêm và trừ tích lũy với số tiền hợp lệ, rồi xóa', async ({page}) => {
   await openDemo(page);
   await navigate(page, 'goals');
   await page.locator('#add').click();
@@ -294,16 +350,177 @@ test('tạo mục tiêu, cập nhật tích lũy rồi xóa', async ({page}) => 
 
   const card = page.locator('.goal-card').filter({hasText: 'Quỹ du lịch E2E'});
   await expect(card).toBeVisible();
-  await card.getByRole('button', {name: /Cập nhật tích lũy/}).click();
+  const adjust = card.getByRole('button', {name: 'Cập nhật tích lũy'});
+  await adjust.click();
   const contribution = page.locator('#contribute-form');
-  await contribution.locator('[name="amount"]').fill('750000');
-  await contribution.getByRole('button', {name: 'Cập nhật tích lũy'}).click();
+  const amount = contribution.locator('[name="amount"]');
+  const operation = contribution.getByRole('combobox', {name: 'Thao tác'});
+  const preview = contribution.locator('#goal-saved-preview');
+  const applyChange = contribution.getByRole('button', {name: 'Cập nhật tích lũy'});
+  await amount.fill('750000');
+  await expect(preview).toContainText('1.250.000');
+  await applyChange.click();
   await expect(page.locator('#dialog')).toBeHidden();
-  await expect(page.locator('.goal-card').filter({hasText: 'Quỹ du lịch E2E'})).toContainText('1.250.000');
+  await expect(card.locator('.goal-value')).toContainText('1.250.000');
 
-  await page.locator('.goal-card').filter({hasText: 'Quỹ du lịch E2E'}).locator('[data-action="delete-goal"]').click();
+  await page.setViewportSize({width: 390, height: 844});
+  await adjust.click();
+  await operation.selectOption({label: 'Trừ tiền đã dùng'});
+  await amount.fill('1250001');
+  await applyChange.click();
+  await expect(contribution).toBeVisible();
+  await expect(contribution.getByRole('alert')).toContainText('Bạn có thể trừ tối đa 1.250.000');
+  await expect(card.locator('.goal-value')).toContainText('1.250.000');
+  await assertNoHorizontalOverflow(page);
+
+  await amount.fill('250000');
+  await expect(preview).toContainText('1.000.000');
+  await applyChange.click();
+  await expect(page.locator('#dialog')).toBeHidden();
+  await expect(card.locator('.goal-value')).toContainText('1.000.000');
+  await page.reload();
+  await expect(card.locator('.goal-value')).toContainText('1.000.000');
+
+  await adjust.click();
+  await operation.selectOption('subtract');
+  await amount.fill('1000000');
+  await applyChange.click();
+  await expect(page.locator('#dialog')).toBeHidden();
+  await expect(card.getByText('0% hoàn thành', {exact: true})).toBeVisible();
+
+  await card.locator('[data-action="delete-goal"]').click();
   await confirmDialog(page, 'Xóa mục tiêu');
-  await expect(page.locator('.goal-card').filter({hasText: 'Quỹ du lịch E2E'})).toHaveCount(0);
+  await expect(card).toHaveCount(0);
+});
+
+test('chuyển ví, ghi nợ, trả gốc và lãi, kiểm tra tài sản sau khi tải lại', async ({page}) => {
+  await register(page,'ledger');
+  await navigate(page,'wallets');
+  const form = page.locator('#planning-form');
+  await page.locator('#add').click();
+  await form.locator('[name=name]').fill('Ví du lịch');
+  await form.locator('[name=opening]').fill('3000000');
+  await confirmDialog(page,'Lưu ví');
+  await page.getByRole('button',{name:'Chuyển giữa ví'}).click();
+  await form.locator('[name=from]').selectOption({label:'Ví du lịch'});
+  await form.locator('[name=amount]').fill('1000000');
+  await confirmDialog(page,'Ghi chuyển tiền');
+  await expect(page.locator('.metric-value').last()).toContainText('3.000.000');
+  await navigate(page,'debts');
+  await page.locator('#add').click();
+  await form.locator('[name=name]').fill('Khoản vay A');
+  await form.locator('[name=amount]').fill('500000');
+  await form.locator('[name=move]').check();
+  await confirmDialog(page,'Lưu công nợ');
+  await page.getByRole('button',{name:'Ghi trả nợ'}).click();
+  await form.locator('[name=principal]').fill('100000');
+  await form.locator('[name=interest]').fill('15000');
+  await confirmDialog(page,'Xác nhận');
+  await page.reload();
+  await expect(page.locator('#view')).toContainText('400.000');
+  await navigate(page,'wallets');
+  await expect(page.locator('.metric-value').last()).toContainText('2.985.000');
+  await page.setViewportSize({width:390,height:844});
+  await assertNoHorizontalOverflow(page);
+  await navigate(page,'assistant');
+  await page.getByRole('button',{name:'Tôi còn nợ bao nhiêu?'}).click();
+  await expect(page.locator('#assistant-thread')).toContainText('400.000');
+  await page.getByRole('button',{name:'Nếu mua điện thoại 5 triệu thì sao?'}).click();
+  await expect(page.locator('#assistant-thread')).toContainText('5.000.000');
+  await page.locator('#notices').click();
+  await expect(page.locator('#dialog')).toContainText('Khoản vay A');
+});
+
+test('chi từ tích lũy và gắn giao dịch cũ chỉ tính chi đúng một lần', async ({page}) => {
+  await openDemo(page);
+  await navigate(page,'goals');
+  const card = page.locator('.goal-card').first();
+  const form = page.locator('#contribute-form');
+  for (const reason of ['spend','link']) {
+    await card.locator('[data-action=contribute]').click();
+    await form.locator('[name=operation]').selectOption('subtract');
+    await form.locator('[name=reason]').selectOption(reason);
+    if (reason === 'link') await form.locator('[name=tx]').selectOption({index:1});
+    await form.locator('[name=amount]').fill(reason === 'spend' ? '125000' : '380000');
+    await confirmDialog(page,'Cập nhật tích lũy');
+  }
+  await card.locator('[data-action=goal-history]').click();
+  await expect(page.locator('#dialog')).toContainText('Gắn khoản chi');
+  await page.locator('#close-dialog').click();
+  await navigate(page,'home');
+  await expect(page.locator('.metric-value').nth(2)).toContainText('4.145.000');
+});
+
+test('thiếu voice.js vẫn đăng nhập demo và dùng trợ lý bằng văn bản', async ({page}) => {
+  await page.route('**/voice.js', route => route.fulfill({status:404,body:''}));
+  await openDemo(page);
+  const errors = pageErrors.get(page);
+  const expected = errors.indexOf('requestfailed: ' + new URL('/voice.js',page.url()).href);
+  if (expected !== -1) errors.splice(expected,1);
+  await navigate(page,'assistant');
+  await expect(page.locator('#assistant-mic')).toHaveCount(0);
+  await expect(page.locator('#view')).toContainText('Chưa tải được tính năng giọng nói');
+  await page.locator('#assistant-question').fill('Tháng này thu chi ra sao?');
+  await page.locator('#assistant-send').click();
+  await expect(page.locator('#assistant-thread')).toContainText('Tổng thu');
+});
+
+test('gõ cho bạn A vay 50k và xác nhận khoản cho vay', async ({page}) => {
+  await openDemo(page);
+  await navigate(page,'assistant');
+  const input = page.locator('#assistant-question');
+  const thread = page.locator('#assistant-thread');
+  await input.fill('cho bạn A vay 50k');
+  await page.locator('#assistant-send').click();
+  await expect(thread).toContainText('Ngày đến hạn');
+  await input.fill('cuối tháng');
+  await input.press('Enter');
+  await page.locator('#command-choice').selectOption({label:'Tiền mặt'});
+  await expect(thread).toContainText('Ghi cho vay bạn A · 50.000');
+  await expect(thread).toContainText('Tiền mặt giảm 50.000');
+  await thread.getByRole('button',{name:'Xác nhận'}).click();
+  await expect(thread).toContainText('Đã cập nhật sổ');
+  await navigate(page,'debts');
+  await expect(page.locator('#view')).toContainText('bạn A');
+});
+
+test('micro điền lệnh, trợ lý hỏi thêm, xác nhận, hoàn tác và điều hướng', async ({page}) => {
+  await page.addInitScript(() => {
+    window.SpeechRecognition = class {
+      start() {
+        this.onresult({results:[[{transcript:'Thêm tôi nợ bạn A một triệu đồng'}]]});
+        this.onend();
+      }
+      abort() {}
+    };
+  });
+  await openDemo(page);
+  await navigate(page,'assistant');
+  const input = page.locator('#assistant-question');
+  const thread = page.locator('#assistant-thread');
+  const send = async text => {
+    await input.fill(text);
+    await input.press('Enter');
+  };
+  await page.locator('#assistant-mic').click();
+  await expect(input).toHaveValue('Thêm tôi nợ bạn A một triệu đồng');
+  await expect(thread).toBeEmpty();
+  await input.press('Enter');
+  await expect(thread).toContainText('Ngày đến hạn');
+  await send('cuối tháng này');
+  await page.locator('#command-choice').selectOption({label:'Đã bao gồm trong số dư'});
+  await expect(thread).toContainText('Ghi vay bạn A · 1.000.000');
+  await thread.getByRole('button',{name:'Xác nhận'}).click();
+  await expect(thread).toContainText('Đã cập nhật sổ');
+  await send('Xóa nợ cũ của tôi đi');
+  await page.locator('#command-choice').selectOption({index:1});
+  await page.locator('#command-choice').selectOption({label:'Xóa bản ghi nhập sai'});
+  await thread.getByRole('button',{name:'Xác nhận xóa'}).click();
+  await thread.getByRole('button',{name:'Hoàn tác'}).click();
+  await expect(thread).toContainText('Đã hoàn tác');
+  await send('Mở trang công nợ');
+  await expect(page).toHaveURL(/#debts$/);
+  await expect(page.locator('#view')).toContainText('bạn A');
 });
 
 test('giao dịch định kỳ chỉ được ghi một lần cho cùng tháng', async ({page}) => {
