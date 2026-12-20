@@ -6,6 +6,9 @@
   <meta name="description" content="Hệ thống quản lý tài chính cá nhân: theo dõi thu chi, lập ngân sách và xây dựng mục tiêu tiết kiệm.">
   <meta name="theme-color" content="#174b3b">
   <title>Ví Nhỏ — Hệ thống quản lý tài chính cá nhân</title>
+  <link rel="preload" href="/fonts/be-vietnam-pro-latin-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="/fonts/be-vietnam-pro-vietnamese-400-normal.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="/fonts.css">
   <link rel="stylesheet" href="/style.css">
   <script defer src="/finance.js"></script>
   <script defer src="/model.js"></script>
@@ -47,7 +50,7 @@
     </aside>
     <main>
       <header class="topbar"><div class="crumb"><span>Không gian cá nhân</span><span class="crumb-slash">/</span><strong id="breadcrumb">Tổng quan</strong></div><div class="topbar-right"><button class="icon-button" id="notices" aria-label="Thông báo" title="Thông báo"><span data-icon="bell"></span></button><span class="sync-status" id="sync-status"><span class="status-dot"></span>Đã đồng bộ</span><span id="mode-badge" class="badge">Dữ liệu mô phỏng</span></div></header>
-      <div class="workspace"><div class="page-head"><div><div class="eyebrow" id="eyebrow">TÀI CHÍNH TRONG TẦM TAY</div><h1 id="page-title">Tổng quan tài chính</h1><p id="page-copy"></p></div><div class="page-actions"><label class="period"><span data-icon="calendar"></span><input id="month" type="month" min="2000-01" max="2099-12" aria-label="Tháng xem báo cáo"></label><button id="add" class="primary"><span data-icon="plus"></span>Thêm giao dịch</button></div></div>
+      <div class="workspace"><div class="page-head"><h1 id="page-title">Tổng quan</h1><div class="page-actions"><label class="period"><span data-icon="calendar"></span><input id="month" type="month" min="2000-01" max="2099-12" aria-label="Tháng xem báo cáo"></label><button id="add" class="primary"><span data-icon="plus"></span>Thêm giao dịch</button></div></div>
         <div id="page-alert" aria-live="polite"></div><div id="view" tabindex="-1"></div>
         <footer class="footnote"><span>Ví Nhỏ · Hệ thống quản lý tài chính cá nhân</span><span>Thiết kế cho cuộc sống của bạn · VND</span></footer>
       </div>

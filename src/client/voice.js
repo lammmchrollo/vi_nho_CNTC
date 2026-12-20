@@ -4,23 +4,11 @@ function stopVoice() {
   const recognition = listening;
   listening = null;
   recognition?.abort();
-  window.speechSynthesis?.cancel();
 }
 
 document.addEventListener('visibilitychange', () => {
-  if (document.hidden) {
-    listening?.discard();
-    window.speechSynthesis?.cancel();
-  }
+  if (document.hidden) listening?.discard();
 });
-
-function speakReply(message) {
-  if (!readAloud || !window.speechSynthesis || document.hidden) return;
-  window.speechSynthesis.cancel();
-  const speech = new SpeechSynthesisUtterance(message);
-  speech.lang = 'vi-VN';
-  window.speechSynthesis.speak(speech);
-}
 
 function voiceControls() {
   return `<button type="button" class="secondary" id="assistant-mic" aria-label="Nhập bằng giọng nói" aria-pressed="false">
@@ -30,13 +18,6 @@ function voiceControls() {
 function bindVoice(input) {
   const mic = $('assistant-mic');
   const status = $('voice-status');
-  const read = $('assistant-read');
-  read.checked = readAloud;
-  read.disabled = !window.speechSynthesis;
-  read.onchange = () => {
-    readAloud = read.checked;
-    if (!readAloud) window.speechSynthesis.cancel();
-  };
   const Recognition = window.SpeechRecognition || window.webkitSpeechRecognition;
   if (!Recognition) {
     mic.disabled = true;

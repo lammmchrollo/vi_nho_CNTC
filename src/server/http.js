@@ -41,6 +41,7 @@ const STATIC_FILES = new Map([
   ['/model.js', ['src/shared/model.js', 'text/javascript; charset=utf-8']],
   ['/api.js', ['src/client/api.js', 'text/javascript; charset=utf-8']],
   ['/icons.js', ['src/client/icons.js', 'text/javascript; charset=utf-8']],
+  ['/fonts.css', ['src/client/fonts.css', 'text/css; charset=utf-8']],
   ['/style.css', ['src/client/style.css', 'text/css; charset=utf-8']],
   ['/docs/report.html', ['docs/report.html', 'text/html; charset=utf-8']],
   ['/docs/presentation.html', ['docs/presentation.html', 'text/html; charset=utf-8']],
@@ -54,6 +55,19 @@ const STATIC_FILES = new Map([
   ['/docs/report.docx', ['docs/report.docx', 'application/vnd.openxmlformats-officedocument.wordprocessingml.document']],
   ['/docs/presentation.pptx', ['docs/presentation.pptx', 'application/vnd.openxmlformats-officedocument.presentationml.presentation']]
 ]);
+
+// Only publish the subsets bundled with the client.
+for (const [family, weights, subsets] of [
+  ['be-vietnam-pro', [400, 500, 600, 700], ['latin', 'latin-ext', 'vietnamese']],
+  ['inter', ['wght'], ['latin', 'vietnamese']]
+]) {
+  for (const weight of weights) {
+    for (const subset of subsets) {
+      const file = family + '-' + subset + '-' + weight + '-normal.woff2';
+      STATIC_FILES.set('/fonts/' + file, ['src/client/fonts/' + file, 'font/woff2']);
+    }
+  }
+}
 
 const SECURITY_HEADERS = {
   'Content-Security-Policy': "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
@@ -923,7 +937,7 @@ function createApp(options = {}) {
       setHeaders(res, {
         'Content-Type': contentType,
         'Content-Length': content.length,
-        'Cache-Control': 'no-cache',
+        'Cache-Control': contentType === 'font/woff2' ? 'public, max-age=604800' : 'no-cache',
         ...(pathname.startsWith('/docs/') ? {'Content-Security-Policy': DOCS_CSP} : {})
       });
       res.statusCode = 200;
@@ -1362,11 +1376,11 @@ function createApp(options = {}) {
       }
       const user = requireUser(req);
       const intent = Agent.detect(question);
-      if (body.context || intent?.kind) return sendJson(res,200,draftReply(req,body,user,intent,question,'local'));
+      if (body.context) return sendJson(res,200,draftReply(req,body,user,intent,question,'local'));
       if (intent?.page) return sendJson(res,200,{page:intent.page,message:'Đang mở trang.',facts:[],mode:'local'});
-      const selection = await assistant.interpret(question, body.useAi && !user.isDemo ? user.id : undefined);
+      const selection = await assistant.interpret(question, body.useAi && !user.isDemo ? user.id : undefined, intent);
       requireUser(req);
-      if (selection.kind) return sendJson(res,200,draftReply(req,body,user,selection,question,'ai'));
+      if (selection.kind) return sendJson(res,200,draftReply(req,body,user,selection,question,selection.mode));
       const wallet = assistantWallet(db, user.id, body.month, selection.topic);
       return sendJson(res, 200, answerQuestion(wallet, body.month, selection, Wallet.localDate(new Date(now()))));
     }

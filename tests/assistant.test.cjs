@@ -73,23 +73,44 @@ test('trợ lý đọc tiến độ mục tiêu hiện tại và trả lời rõ
   assert.deepEqual(empty.goals, []);
 });
 
+function geminiReply(result, finishReason = 'STOP') {
+  return Response.json({candidates: [{finishReason, content: {parts: [{text: JSON.stringify(result)}]}}]});
+}
+
+test('Gemini thiếu khóa, sai khóa, hết hạn mức hoặc trả lời dở dang', async () => {
+  const question = 'Tháng này thu chi ra sao?';
+  let calls = 0;
+  let reply;
+  const fetcher = async () => { calls++; return reply; };
+  const offline = createFinancialAssistant({env: {GEMINI_API_KEY: '  '}, fetcher});
+  assert.equal(offline.enabled, false);
+  assert.equal((await offline.interpret(question, 'u')).mode, 'local');
+  assert.equal(calls, 0);
+  const ai = createFinancialAssistant({env: {GEMINI_API_KEY: 'synthetic'}, fetcher});
+  reply = Response.json({error: {details: [{reason: 'API_KEY_INVALID'}]}}, {status: 400});
+  assert.equal((await ai.interpret(question, 'u')).mode, 'invalidKey');
+  reply = new Response(null, {status: 429});
+  assert.equal((await ai.interpret(question, 'u')).mode, 'limited');
+  reply = geminiReply({topic: 'cashflow', category: 'none'}, 'MAX_TOKENS');
+  assert.equal((await ai.interpret(question, 'u')).mode, 'fallback');
+});
+
 test('giới hạn gọi AI theo tài khoản và xử lý lỗi hoặc phản hồi sai schema', async () => {
   let clock = 0;
   let calls = 0;
-  let result = {topic: 'cashflow', category: null};
-  const assistant = createFinancialAssistant({env: {OPENAI_API_KEY: 'synthetic'}, now: () => clock,
+  let result = {topic: 'cashflow', category: 'none'};
+  const assistant = createFinancialAssistant({env: {GEMINI_API_KEY: 'synthetic'}, now: () => clock,
     fetcher: async () => {
       calls++;
       if (!result) throw new Error('offline');
-      return Response.json({status: 'completed', output: [{type: 'message',
-        content: [{type: 'output_text', text: JSON.stringify(result)}]}]});
+      return geminiReply(result);
     }});
   const question = 'Tháng này thu chi ra sao?';
   assert.equal((await assistant.interpret(question)).mode, 'local');
   for (let index = 0; index < 6; index++) assert.equal((await assistant.interpret(question, 'a')).mode, 'ai');
   assert.equal((await assistant.interpret(question, 'a')).mode, 'limited');
   assert.equal(calls, 6);
-  result = {topic: 'cashflow', category: null, amount: 123};
+  result = {topic: 'cashflow', category: 'none', amount: 123};
   assert.deepEqual(await assistant.interpret(question, 'b'), {topic: 'cashflow', category: null, mode: 'fallback'});
   clock += 60_000;
   result = null;
@@ -98,15 +119,59 @@ test('giới hạn gọi AI theo tài khoản và xử lý lỗi hoặc phản h
 });
 
 test('AI chỉ được chọn loại lệnh trong danh sách cho phép', async () => {
-  let args = {kind:'expense'};
-  const assistant = createFinancialAssistant({env:{OPENAI_API_KEY:'synthetic'},fetcher:async () =>
-    Response.json({status:'completed',output:[{type:'function_call',name:'prepare_action',arguments:JSON.stringify(args)}]})});
+  let args = {topic:'action:expense'};
+  const assistant = createFinancialAssistant({env:{GEMINI_API_KEY:'synthetic'},fetcher:async () =>
+    geminiReply({category:'none', ...args})});
   const ask = () => assistant.interpret('Ghi giúp bữa tối', 'user');
   assert.deepEqual(await ask(),{kind:'expense',mode:'ai'});
-  args = {kind:'expense',amount:9000};
+  args = {topic:'action:expense',amount:9000};
   assert.equal((await ask()).mode,'fallback');
-  args = {kind:'eraseAll'};
+  args = {topic:'action:eraseAll'};
   assert.equal((await ask()).mode,'fallback');
+});
+
+test('phân biệt tích lũy Trả nợ với trả nợ thật và câu hỏi về tiến độ', async () => {
+  const Agent = require('../src/server/agent');
+  const assistant = createFinancialAssistant({env:{}});
+  const question = 'tại mục tiết kiệm để trả nợ tăng thêm 500 nghìn đồng';
+  const state = {...wallet,goals:[
+    {id:'a',name:'Trả nợ',saved:500000,target:2100000,deadline:'2027-06-01'},
+    {id:'b',name:'Du lịch',saved:100000,target:800000,deadline:'2027-06-01'}
+  ]};
+  const today = '2026-11-01';
+  assert.equal((await assistant.interpret(question)).kind,'save');
+  const draft = Agent.start('save',question,today,state);
+  const preview = Agent.prepare(state,draft,today,month);
+  assert.deepEqual(preview.next.goals.map(g=>g.saved),[1000000,100000]);
+  assert.equal(state.goals[0].saved,500000);
+  assert.deepEqual(preview.next.finance.payments,[]);
+  assert.deepEqual(preview.next.transactions,state.transactions);
+  assert.equal(Agent.detect('Rút bớt 100k từ quỹ trả nợ').kind,'withdraw');
+  assert.equal(Agent.detect('Trả nợ bạn A 100k').kind,'pay');
+  const query = await assistant.interpret('Mục tiêu trả nợ còn thiếu bao nhiêu?');
+  assert.equal(query.topic,'goals');
+  assert.deepEqual(answerQuestion(state,month,query).goals.map(g=>g.remaining),[1600000]);
+  assert.equal(Agent.detect('Nếu tăng thêm 500k vào quỹ trả nợ thì sao?'),null);
+});
+
+test('AI chỉ đề xuất đúng ngữ cảnh quỹ, lỗi xác thực vẫn có bản xem trước tại chỗ', async () => {
+  const question = 'tại mục tiết kiệm để trả nợ tăng thêm 500 nghìn đồng';
+  let kind = 'save';
+  const inputs = [];
+  const assistant = createFinancialAssistant({env:{GEMINI_API_KEY:'synthetic'},fetcher:async (_,options) => {
+    inputs.push(JSON.parse(options.body).contents[0].parts[0].text);
+    if (!kind) return new Response(null,{status:401});
+    return geminiReply({topic:'action:' + kind, category:'none'});
+  }});
+  assert.equal((await assistant.interpret(question)).mode,'local');
+  assert.equal(inputs.length,0);
+  assert.deepEqual(await assistant.interpret(question,'u'),{kind:'save',mode:'ai'});
+  assert.ok(!inputs[0].includes('500'));
+  assert.deepEqual(await assistant.interpret('Cất hộ mình 500k vào quỹ trả nợ','u'),{kind:'save',mode:'ai'});
+  kind = 'pay';
+  assert.deepEqual(await assistant.interpret(question,'u'),{kind:'save',mode:'fallback'});
+  kind = null;
+  assert.deepEqual(await assistant.interpret(question,'u'),{kind:'save',mode:'invalidKey'});
 });
 
 test('phân biệt người vay khi gõ lệnh cho vay', () => {

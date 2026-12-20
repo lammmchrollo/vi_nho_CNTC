@@ -273,14 +273,16 @@ test('trợ lý đọc đúng sổ và chỉ gửi câu hỏi đã che dữ li�
   const server = createApp({dbPath: ':memory:', cassoEnv: {}, authRateLimit: 100, authResponseFloorMs: 0,
     otpSecret: 'assistant-test-secret-at-least-32-characters',
     mailer: {isConfigured: true, async sendOtp(message) { messages.push(message); }},
-    assistantEnv: {OPENAI_API_KEY: 'synthetic-test-key'},
+    assistantEnv: {GEMINI_API_KEY: 'synthetic-test-key'},
     assistantFetch: async (url, options) => {
       const body = JSON.parse(options.body);
-      providerRequests.push({url, body});
-      const selection = body.input === 'Tôi đã để dành cho những việc gì?'
-        ? {topic: 'goals', category: null} : {topic: 'budget', category: 'Ăn uống'};
-      return Response.json({status: 'completed', output: [{type: 'message',
-        content: [{type: 'output_text', text: JSON.stringify(selection)}]}]});
+      const input = body.contents[0].parts[0].text;
+      providerRequests.push({url, body, input, headers: options.headers});
+      const selection = input.includes('tăng thêm') ? {topic:'action:save', category:'none'}
+        : input === 'Tôi đã để dành cho những việc gì?'
+          ? {topic: 'goals', category: 'none'} : {topic: 'budget', category: 'Ăn uống'};
+      return Response.json({candidates: [{finishReason: 'STOP',
+        content: {parts: [{text: JSON.stringify(selection)}]}}]});
     }});
   const base = await listen(server);
   t.after(() => close(server));
@@ -344,12 +346,13 @@ test('trợ lý đọc đúng sổ và chỉ gửi câu hỏi đã che dữ li�
   assert.equal(ai.data.mode, 'ai');
   assert.deepEqual(ai.data.facts.map(fact => fact.amount), [125000, 150000, 25000]);
   assert.equal(providerRequests.length, 1);
-  const [{url, body}] = providerRequests;
-  assert.equal(url, 'https://api.openai.com/v1/responses');
-  assert.equal(body.model, 'gpt-6-luna');
-  assert.equal(body.store, false);
-  assert.equal(body.text.format.strict, true);
-  assert.equal(body.input, 'Đi chợ còn bao nhiêu? [email] [số] [liên kết] [mã]');
+  const [{url, body, input, headers}] = providerRequests;
+  assert.equal(url, 'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite:generateContent');
+  assert.equal(headers['x-goog-api-key'], 'synthetic-test-key');
+  assert.equal(body.generationConfig.responseMimeType, 'application/json');
+  assert.ok(body.generationConfig.responseJsonSchema.properties.topic.enum.includes('action:save'));
+  assert.doesNotMatch(JSON.stringify(body), /synthetic-test-key/);
+  assert.equal(input, 'Đi chợ còn bao nhiêu? [email] [số] [liên kết] [mã]');
   assert.doesNotMatch(JSON.stringify(body), /Ghi chú|125000|150000|assistant-owner|casso-aaa/);
 
   const aiGoals = await ask(owner.cookie, {useAi: true, question: 'Tôi đã để dành cho những việc gì?'});
@@ -357,6 +360,18 @@ test('trợ lý đọc đúng sổ và chỉ gửi câu hỏi đã che dữ li�
   assert.deepEqual(aiGoals.data.goals, goals.data.goals);
   assert.equal(providerRequests.length, 2);
   assert.doesNotMatch(JSON.stringify(providerRequests[1].body), /Quỹ riêng|800000|200000|600000/);
+  const command = await ask(owner.cookie,{useAi:true,question:'tại mục tiết kiệm để trả nợ tăng thêm 500 nghìn đồng'});
+  assert.equal(command.data.mode,'ai');
+  assert.equal(command.data.waiting,true);
+  assert.equal(command.data.choices[0].id,'private-goal');
+  const pick = await ask(owner.cookie,{useAi:true,question:'Quỹ riêng cho mục tiêu',choice:'private-goal',context:command.data.token});
+  assert.match(pick.data.message,/Tích lũy thêm.*500.000.*700.000/);
+  assert.equal(providerRequests.length,3);
+  assert.doesNotMatch(JSON.stringify(providerRequests[2].body),/Quỹ riêng|500000|200000/);
+  assert.equal((await request(base,'/api/state',{cookie:owner.cookie})).data.state.goals[0].saved,200000);
+  const updated = await request(base,'/api/assistant/confirm',{method:'POST',cookie:owner.cookie,json:{token:pick.data.token}});
+  assert.equal(updated.data.state.goals[0].saved,700000);
+  assert.deepEqual(updated.data.state.finance.payments,[]);
 });
 
 test('trợ lý cần đúng mật khẩu trước khi xóa trong sổ cá nhân', async t => {

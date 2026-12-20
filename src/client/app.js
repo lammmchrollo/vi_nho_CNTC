@@ -17,11 +17,10 @@ let search = '', category = 'all', typeFilter = 'all', sourceFilter = 'all', sor
 let pendingAuth = null, pendingSecurity = null, resendTimer = null, sensitiveTimer = null, dialogCleanup = null;
 let bankSnapshot, bankStatusRequest;
 let listening = null;
-let readAloud = false;
 let activeCommand = false;
 
 const voiceAvailable = typeof bindVoice === "function";
-let assistantChats = new Map(), assistantUseAi = false;
+let assistantChats = new Map();
 const assistantPrompts = [
   'Tháng này mình thu chi ra sao?',
   'Danh mục nào chi nhiều nhất?',
@@ -35,19 +34,10 @@ const assistantPrompts = [
   'Tôi nên cắt giảm khoản nào?',
   'Bao lâu để hoàn thành mục tiêu?'
 ];
-const pageInfo = {
-  wallets: ['Ví của tôi','Số dư và tài sản','Đối chiếu từng ví và theo dõi các khoản chuyển nội bộ.'],
-  debts: ['Vay & cho vay','Các khoản công nợ','Theo dõi gốc, lãi và hạn thanh toán.'],
-  assistant: ['Trợ lý tài chính','Hỏi về sổ của bạn','Chọn tháng để phân tích thu chi và thử các kịch bản.'],
-  home: ['Tổng quan','Tổng quan tài chính','Một góc nhìn rõ ràng hơn về tiền và những kế hoạch của bạn.'],
-  transactions: ['Thu & chi','Mỗi giao dịch, một câu chuyện','Ghi lại hôm nay để hiểu hơn về thói quen tài chính của mình.'],
-  budgets: ['Ngân sách','Chi tiêu có kế hoạch','Đặt giới hạn phù hợp và dành chỗ cho những điều quan trọng.'],
-  goals: ['Mục tiêu tiết kiệm','Biến dự định thành hiện thực','Từng khoản nhỏ hôm nay, từng bước gần hơn đến mục tiêu.'],
-  recurring: ['Giao dịch định kỳ','Những khoản quen thuộc','Ghi nhận nhanh thu nhập và chi phí lặp lại mỗi tháng.'],
-  reports: ['Báo cáo & phân tích','Hiểu những con số của bạn','Nhìn lại dòng tiền, nhận ra xu hướng và chủ động điều chỉnh.'],
-  profile: ['Hồ sơ & bảo mật','Thông tin và bảo mật tài khoản','Cập nhật hồ sơ, xác minh email và kiểm soát mật khẩu của bạn.'],
-  settings: ['Dữ liệu & tài khoản','Sổ tài chính của riêng bạn','Chủ động quản lý dữ liệu, bản sao lưu và quyền riêng tư.']
-};
+const pageTitles = new Map(
+  Array.from(document.querySelectorAll('nav [data-page], .sidebar-bottom [data-page]'),
+    button => [button.dataset.page, button.textContent.trim()])
+);
 
 function toast(message) {
   $('toast').textContent = message;
@@ -190,13 +180,11 @@ async function saveWallet(path, method, body, message = 'Đã lưu thay đổi.'
 
 function showAuth(register = false, message = '', messageKind = 'error', email = '') {
   if (voiceAvailable) stopVoice();
-  readAloud = false;
   clearPendingAuth();
   clearPendingSecurity();
   bankSnapshot = undefined;
   bankStatusRequest = undefined;
   assistantChats = new Map();
-  assistantUseAi = false;
   if ($('dialog').open) $('dialog').close();
   const isRegister = register === true || register === 'register';
   $('application').hidden = true;
@@ -338,7 +326,6 @@ function activate(result) {
   clearPendingAuth();
   clearPendingSecurity();
   assistantChats = new Map();
-  assistantUseAi = false;
   updateUser(result.user);
   state = result.state;
   revision = result.revision;
@@ -346,7 +333,7 @@ function activate(result) {
   $('auth-screen').hidden = true;
   $('application').hidden = false;
   search = ''; category = 'all'; typeFilter = 'all'; tablePage = 1;
-  go(pageInfo[location.hash.slice(1)] ? location.hash.slice(1) : 'home');
+  go(pageTitles.has(location.hash.slice(1)) ? location.hash.slice(1) : 'home');
 }
 
 function panel(title, description, content, action = '', extraClass = '') {
@@ -355,7 +342,8 @@ function panel(title, description, content, action = '', extraClass = '') {
 function jump(target, label) { return `<button class="text-button" data-action="go" data-id="${target}">${label} ${Icons('arrow')}</button>`; }
 function empty(title, copy, icon = 'sprout') { return `<div class="empty">${Icons(icon)}<strong>${title}</strong>${copy}</div>`; }
 function metric(label, value, note, icon, dark = false) {
-  return `<div class="metric${dark ? ' dark' : ''}"><span class="metric-top"><span class="metric-icon ${icon}">${Icons(icon)}</span>${label}</span><strong class="metric-value">${value}</strong><span class="metric-note">${note}</span></div>`;
+  const lengthClass = value.length >= 16 ? ' extra-long' : value.length >= 12 ? ' long' : '';
+  return `<div class="metric${dark ? ' dark' : ''}"><span class="metric-top"><span class="metric-icon ${icon}">${Icons(icon)}</span>${label}</span><strong class="metric-value${lengthClass}">${value}</strong><span class="metric-note">${note}</span></div>`;
 }
 function metrics(rows) {
   const totals = Wallet.summary(rows);
@@ -440,10 +428,9 @@ function safeToSpendStrip() {
 function render() {
   if (voiceAvailable) stopVoice();
   if (!state || !user) return;
-  const info = pageInfo[page];
-  $('breadcrumb').textContent = info[0];
-  $('page-title').textContent = info[1];
-  $('page-copy').textContent = info[2];
+  const title = pageTitles.get(page);
+  $('breadcrumb').textContent = title;
+  $('page-title').textContent = title;
   $('month').value = month;
   $('month').parentElement.hidden = ['goals','profile','settings','wallets','debts'].includes(page);
   $('add').hidden = ['profile','settings','assistant'].includes(page);
@@ -532,7 +519,6 @@ function bindCommandControls(thread,entry) {
     const chats = assistantChats;
     const token = action === 'undo' ? reply.undoToken : reply.token;
     const password = action === 'confirm' ? $('command-password')?.value : undefined;
-    let spoken;
     activeCommand = true;
     entry.pending = true;
     renderAssistantThread();
@@ -545,7 +531,6 @@ function bindCommandControls(thread,entry) {
       }
       const message = {undo:'Đã hoàn tác thay đổi.',cancel:'Đã hủy yêu cầu.',confirm:'Đã cập nhật sổ.'}[action];
       entry.reply = {mode:'local',message,facts:[],undoToken:result.undoToken};
-      spoken = message;
       if (!['assistant','reports'].includes(page)) toast(message);
     } catch (error) {
       if (chats !== assistantChats) return;
@@ -560,25 +545,15 @@ function bindCommandControls(thread,entry) {
     } finally {
       activeCommand = false;
       entry.pending = false;
-      if (chats === assistantChats) {
-        render();
-        if (voiceAvailable && spoken && ['assistant','reports'].includes(page)) speakReply(spoken);
-      }
+      if (chats === assistantChats) render();
     }
   };
 }
 
 function assistantPanel() {
   const prompts = assistantPrompts.slice(0, page === 'reports' ? 5 : undefined).map(question => `<button type="button" class="secondary" data-assistant-prompt>${esc(question)}</button>`).join('');
-  const aiControl = user.assistantAiEnabled ? `<label class="assistant-ai">
-    <input type="checkbox" id="assistant-ai"${assistantUseAi ? ' checked' : ''}>
-    <span>Dùng GPT-6 Luna để hiểu câu hỏi<small>Câu hỏi được gửi tới OpenAI sau khi Ví Nhỏ che email, số và chuỗi giống khóa API. Số liệu sổ được tính trong Ví Nhỏ.</small></span>
-  </label>` : '';
   return panel('Trợ lý tài chính', `Sổ tài chính · Tháng báo cáo ${monthText(month)}`, `
-    ${voiceAvailable ? `<div class="voice-tools">
-      <label class="checkbox"><input type="checkbox" id="assistant-read">Đọc phản hồi</label>
-      <small>Nhận dạng giọng nói có thể gửi âm thanh tới dịch vụ của trình duyệt.</small>
-    </div>` : '<p role="status">Chưa tải được tính năng giọng nói. Bạn vẫn có thể gõ câu hỏi. Hãy khởi động lại máy chủ Ví Nhỏ và tải lại trang để dùng bản mới.</p>'}
+    ${voiceAvailable ? '' : '<p role="status">Chưa tải được tính năng giọng nói. Bạn vẫn có thể gõ câu hỏi. Hãy khởi động lại máy chủ Ví Nhỏ và tải lại trang để dùng bản mới.</p>'}
     <div class="assistant-thread" id="assistant-thread" role="log" aria-label="Hỏi đáp tài chính" tabindex="0"></div>
     <details class="command-examples" open><summary>Gợi ý câu hỏi và lệnh</summary>
       <div class="assistant-prompts" aria-label="Câu hỏi gợi ý">${prompts}</div>
@@ -591,7 +566,6 @@ function assistantPanel() {
       ${voiceAvailable ? voiceControls() : ''}
       <button type="submit" class="primary" id="assistant-send">Gửi</button>
       <small id="voice-status" role="status">${voiceAvailable ? 'Bấm micro để nói. Mọi thay đổi đều cần bạn xác nhận.' : ''}</small>
-      ${aiControl}
     </form>${page === 'reports' ? jump('assistant','Mở trợ lý') : ''}`, '', 'assistant-panel');
 }
 
@@ -610,9 +584,10 @@ function renderAssistantThread() {
   if (!thread) return;
   const entries = assistantChats.get(month) ?? [];
   const modeLabels = {
-    ai: 'Đã dùng GPT-6 Luna để hiểu câu hỏi',
+    ai: 'Đã dùng Gemini để hiểu yêu cầu',
+    invalidKey: 'Gemini từ chối truy cập. Hãy kiểm tra khóa API và quyền sử dụng. Ví Nhỏ đang xử lý tại chỗ.',
     local: 'Phân tích tại chỗ',
-    fallback: 'AI chưa phản hồi. Đã dùng phân tích tại chỗ.',
+    fallback: 'Không dùng được kết quả AI. Ví Nhỏ đã xử lý tại chỗ.',
     limited: 'Đã đến giới hạn hỏi AI. Đã dùng phân tích tại chỗ.'
   };
   thread.innerHTML = entries.map(entry => {
@@ -657,10 +632,9 @@ async function askAssistant(question,choice) {
   renderAssistantThread();
   try {
     entry.reply = await Api.request('assistant/ask', 'POST', {month: selectedMonth, question, context, choice,
-      useAi: user.assistantAiEnabled === true && assistantUseAi});
+      useAi: user.assistantAiEnabled === true});
     if (chats === assistantChats && month === selectedMonth && ['reports','assistant'].includes(page)) {
-      if (entry.reply.page && Object.hasOwn(pageInfo,entry.reply.page)) go(entry.reply.page);
-      else if (voiceAvailable) speakReply([entry.reply.message,...entry.reply.facts.map(f => f.label + ' ' + f.amount + ' đồng')].join('. '));
+      if (entry.reply.page && pageTitles.has(entry.reply.page)) go(entry.reply.page);
     }
   } catch (error) {
     if (chats === assistantChats && error.status === 401) {
@@ -683,8 +657,6 @@ function bindAssistantPanel() {
     event.preventDefault();
     askAssistant(input.value.trim());
   };
-  const ai = $('assistant-ai');
-  if (ai) ai.onchange = () => { assistantUseAi = ai.checked; };
   for (const button of $('view').querySelectorAll('[data-assistant-prompt]')) {
     button.onclick = () => askAssistant(button.textContent);
   }
@@ -1245,7 +1217,7 @@ async function logout() {
 }
 
 function go(next) {
-  if (!pageInfo[next]) return;
+  if (!pageTitles.has(next)) return;
   page = next; tablePage = 1;
   if (location.hash !== '#' + page) history.replaceState(null,'','#' + page);
   render(); window.scrollTo(0,0);

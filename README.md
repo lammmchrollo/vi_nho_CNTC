@@ -23,6 +23,10 @@ vi-nho/
 
 Dữ liệu cục bộ nằm trong `data/`. Git bỏ qua thư mục này cùng `.env`, `.env.casso`, `node_modules/`, `test-results/` và `submission/`. Khi thêm tệp chạy mới, cập nhật danh sách trong `.dockerignore` để Docker và các gói phát hành cùng nhận tệp đó.
 
+### Font giao diện
+
+[Be Vietnam Pro](https://fontsource.org/fonts/be-vietnam-pro) dùng cho tiếng Việt và [Inter](https://fontsource.org/fonts/inter) dùng cho số liệu. Các tệp WOFF2 từ Fontsource (5.3.1 và 5.3.2) cùng giấy phép SIL OFL được lưu trong [src/client/fonts](src/client/fonts). Trình duyệt tải font trực tiếp từ máy chủ Ví Nhỏ.
+
 ## Tính năng chính
 
 - Ghi thu/chi, có **nhập nhanh** kiểu ghi chú: `ăn trưa 35k`, `grab 50k hôm qua`, `+3tr lương`, `3/11 sách 120.000`.
@@ -76,16 +80,19 @@ Mở **Trợ lý tài chính**, chọn tháng rồi bấm một câu hỏi gợi
 
 Hỏi **Tôi có mục tiêu tiết kiệm nào?** để xem tiến độ hiện tại của các mục tiêu đã tạo trong sổ. Trợ lý xem trước tối đa bốn mục tiêu và cho mở danh sách đầy đủ ở mục **Mục tiêu tiết kiệm**.
 
-Chatbox mặc định phân tích tại chỗ bằng các quy tắc của Ví Nhỏ, kể cả trong sổ demo. Để bật AI cho sổ cá nhân, đặt `OPENAI_API_KEY` trong `.env` trên máy chủ, khởi động lại ứng dụng và chọn **Dùng GPT-6 Luna để hiểu câu hỏi**. Ví Nhỏ gửi câu hỏi đã che email, số, liên kết và chuỗi giống khóa API tới OpenAI với `store: false`. Các phép tính và dữ liệu sổ nằm trong Ví Nhỏ. [GPT-6 Luna](https://developers.openai.com/api/docs/models/gpt-6-luna)
+Sổ demo và máy chủ chưa cấu hình Gemini luôn phân tích tại chỗ. Để dùng Gemini 3.1 Flash-Lite cho sổ cá nhân, tạo khóa tại [Google AI Studio](https://aistudio.google.com/apikey), điền vào trường `GEMINI_API_KEY` trong `.env` trên máy chủ và khởi động lại ứng dụng. Trên Railway, đặt biến cùng tên trong Variables của dịch vụ. Giữ khóa riêng, tránh đưa lên GitHub.
+
+Với sổ cá nhân trên máy chủ đã cấu hình Gemini, trợ lý tự bật AI. Ví Nhỏ có thể gửi nội dung đã che email, chữ số, liên kết và chuỗi giống khóa API tới Google Gemini. Tên riêng và số viết bằng chữ có thể vẫn còn. Gemini chỉ phân loại yêu cầu. Ví Nhỏ tự tính toán từ sổ và yêu cầu xác nhận trước khi ghi.
 
 Khi API lỗi hoặc đạt hạn mức hỏi AI, chatbox dùng phân tích tại chỗ. Cuộc trò chuyện được giữ theo tháng trong tab đang dùng và xóa khi tải lại trang hoặc đăng xuất.
 
 ### Ra lệnh bằng tiếng Việt
 
-Gõ lệnh hoặc chọn **Micro**, cấp quyền, kiểm tra lời vừa nhận rồi nhấn **Gửi**. Trình duyệt có thể chuyển âm thanh đến dịch vụ nhận dạng giọng nói. Tránh đọc mật khẩu, OTP hoặc thông tin nhạy cảm. Có thể bật **Đọc phản hồi** khi ở nơi riêng tư.
+Gõ lệnh hoặc chọn **Micro**, cấp quyền, kiểm tra lời vừa nhận rồi nhấn **Gửi**. Trình duyệt có thể chuyển âm thanh đến dịch vụ nhận dạng giọng nói. Tránh đọc mật khẩu, OTP hoặc thông tin nhạy cảm.
 
 - “Chuyển từ ví MB sang MoMo 50.000 đồng” chỉ ghi chuyển nội bộ giữa hai ví đã có trong sổ. Ví nguồn cần đủ số dư.
 - “Thêm tôi nợ bạn A một triệu đồng” rồi trả lời hạn trả và ví. Chọn **Đã bao gồm trong số dư** nếu đã ghi nhận tiền vay.
+- “Tại mục tiết kiệm để trả nợ tăng thêm 500 nghìn đồng” cộng 500.000 ₫ vào mục tiêu Trả nợ sau khi xác nhận. Lệnh này không ghi thanh toán công nợ.
 - “Xóa nợ cũ của tôi đi” cho chọn khoản nợ và phân biệt tất toán với xóa bản ghi sai. Khoản có lịch sử thanh toán được giữ lại.
 - Thử “Chi ăn uống 50k tiền mặt”, “Đặt ngân sách ăn uống 2 triệu”, “Mở trang công nợ”.
 

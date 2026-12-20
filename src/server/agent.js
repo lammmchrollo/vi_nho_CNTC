@@ -48,6 +48,15 @@ const pages = {home:'tong quan',transactions:'thu chi',wallets:'vi cua toi',goal
   reports:'bao cao',debts:'cong no',profile:'ho so',settings:'cai dat',recurring:'giao dich dinh ky'};
 const kinds = ['transfer','borrow','lend','pay','collect','removeDebt','income','expense','edit','remove','goal','save','withdraw','budget'];
 
+function mentionsGoal(question) {
+  const q = fold(question.normalize('NFC').replace(/quý/giu,'quarter'));
+  return /\b(quy|muc tieu|muc tiet kiem|khoan tiet kiem|tich luy|so tiet kiem|tien tiet kiem|vao tiet kiem|tu tiet kiem|ke hoach tiet kiem)\b/.test(q);
+}
+
+function readOnly(question) {
+  return /\b(neu|gia su|bao nhieu|tai sao|the nao|co nen|bao lau|khong muon|dung|huy|no ai|con no gi|no nhung ai|no nao|duoc may|con thieu|tien do|ra sao|da tang|da giam|khong them|khong rut)\b/.test(fold(question));
+}
+
 function detect(question) {
   const q = fold(question);
   if (/^(?:hay |giup toi |toi muon )?(?:mo|vao|di den|chuyen den trang) /.test(q)) {
@@ -55,7 +64,15 @@ function detect(question) {
     const page = Object.keys(pages).find(key => q.includes(pages[key]));
     if (page) return {page};
   }
-  if (/\b(neu|gia su|bao nhieu|tai sao|the nao|co nen|bao lau|khong muon|dung|huy|no ai|con no gi|no nhung ai|no nao)\b/.test(q)) return null;
+  if (readOnly(question)) return null;
+  if (/\b(tao|lap|them) (?:moi )?(muc tieu|quy moi)\b/.test(q)) return {kind:'goal'};
+  // A goal name can itself contain an action, e.g. "Trả nợ" or "Mua xe".
+  if (mentionsGoal(question)) {
+    if (/\b(xoa|tang len|giam con|dat lai)\b/.test(q)) return null;
+    if (/\b(rut|tru|bot|giam|lay ra)\b/.test(q)) return {kind:'withdraw'};
+    if (/\b(them|nap|bo vao|de danh|tang|cong|gop|bo sung|cat vao)\b/.test(q)) return {kind:'save'};
+    return null;
+  }
   if (/\bxoa\b/.test(q)) {
     if (/\b(no|vay)\b/.test(q)) return {kind:'removeDebt'};
     if (/\b(giao dich|khoan chi|khoan thu)\b/.test(q)) return {kind:'remove'};
@@ -64,11 +81,6 @@ function detect(question) {
   if (/\b(sua|doi|dieu chinh) (?:so tien |khoan |giao dich)/.test(q)) return {kind:'edit'};
   if (/\bchuyen\b/.test(q) && /\b(sang|den|qua|vao|tu vi|giua vi)\b/.test(q)) return {kind:'transfer'};
   if (/\b(dat|tao|cap nhat|them)\b.*\b(ngan sach|han muc)\b/.test(q)) return {kind:'budget'};
-  if (/\b(tao|lap|them) (?:moi )?(muc tieu|quy moi)\b/.test(q)) return {kind:'goal'};
-  if (/\b(quy|muc tieu|tich luy)\b/.test(q)) {
-    if (/\b(rut|tru)\b/.test(q)) return {kind:'withdraw'};
-    if (/\b(them|nap|bo vao|de danh)\b/.test(q)) return {kind:'save'};
-  }
   if (/\b(thu no|tra toi|tra minh|tra cho toi)\b/.test(q)) return {kind:'collect'};
   if (/\b(tra no|tra ban|tra goc|tra het|tat toan|toi tra|vua tra)\b/.test(q)) return {kind:'pay'};
   const loan = question.match(/(?:^|\s)cho\s+(.+?)\s+(?:vay|mượn)(?=\s|$|[:,.-])/iu);
@@ -232,6 +244,7 @@ function prepare(state,draft,today,month,reply,choice) {
       (id ? account(id).name + (kind === 'borrow' ? ' tăng ' : ' giảm ') + money(amount) : 'Đã bao gồm trong số dư') + '.');
   }
   if (kind === 'save' || kind === 'withdraw') {
+    if (!next.goals.length) return {message:'Bạn chưa có mục tiêu tiết kiệm. Hãy tạo mục tiêu trước khi cập nhật tích lũy.'};
     draft.goal ??= named(next.goals,question);
     if (!draft.goal) return choose('goal','Chọn mục tiêu tiết kiệm.',next.goals);
     const goal = next.goals.find(g => g.id === draft.goal);
@@ -264,4 +277,4 @@ function prepare(state,draft,today,month,reply,choice) {
   return preview((type === 'in' ? 'Thu ' : 'Chi ') + money(amount) + ' · ' + draft.category + ' · ' + account(draft.account).name + ' · ' + dateLabel(date) + '.');
 }
 
-module.exports = {detect,start,prepare,kinds,extractAmount};
+module.exports = {detect,start,prepare,kinds,extractAmount,mentionsGoal,readOnly};

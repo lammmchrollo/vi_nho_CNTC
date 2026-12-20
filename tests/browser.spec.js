@@ -118,6 +118,23 @@ async function streamText(download) {
   return Buffer.concat(chunks).toString('utf8');
 }
 
+test('tiêu đề từng tab chỉ có tên mục trên máy tính và điện thoại', async ({page}) => {
+  await openDemo(page);
+  const tabs = await page.locator('nav [data-page], .sidebar-bottom [data-page]').evaluateAll(
+    buttons => buttons.map(button => [button.dataset.page, button.textContent.trim()]));
+  expect(tabs).toHaveLength(11);
+  for (const width of [1440, 360]) {
+    await page.setViewportSize({width, height: 900});
+    for (const [id, label] of tabs) {
+      await navigate(page, id);
+      const title = page.locator('.page-head h1');
+      await expect(title).toHaveText(label);
+      await expect(page.locator('.page-head p, .page-head .eyebrow')).toHaveCount(0);
+      expect(await title.evaluate(el => el.offsetHeight <= Math.ceil(parseFloat(getComputedStyle(el).lineHeight))), id).toBe(true);
+    }
+  }
+});
+
 test('demo hiển thị dashboard, báo cáo và responsive không tràn ngang', async ({page}) => {
   await page.setViewportSize({width: 1440, height: 1000});
   await openDemo(page);
@@ -130,7 +147,7 @@ test('demo hiển thị dashboard, báo cáo và responsive không tràn ngang',
   await page.screenshot({path: path.join(screenshotDir, 'dashboard.png'), fullPage: true, animations: 'disabled'});
 
   await navigate(page, 'reports');
-  await expect(page.locator('#page-title')).toHaveText('Hiểu những con số của bạn');
+  await expect(page.locator('#page-title')).toHaveText('Báo cáo & phân tích');
   await expect(page.getByRole('img', {name: /Biểu đồ thu chi sáu tháng/})).toBeVisible();
   await expect(page.getByText('ƯỚC TÍNH CHI TIÊU CUỐI THÁNG')).toBeVisible();
   await assertNoHorizontalOverflow(page);
@@ -144,6 +161,24 @@ test('demo hiển thị dashboard, báo cáo và responsive không tràn ngang',
     await navigate(page, destination);
     await assertNoHorizontalOverflow(page);
   }
+});
+
+test('chatbox tự bật Gemini khi máy chủ báo có AI, không hiện ô chọn', async ({page}) => {
+  await page.route('**/api/demo', async route => {
+    const response = await route.fetch();
+    const json = await response.json();
+    json.user.assistantAiEnabled = true;
+    await route.fulfill({response, json});
+  });
+  await openDemo(page);
+  await navigate(page, 'assistant');
+  await expect(page.locator('#assistant-ai')).toHaveCount(0);
+  await expect(page.getByText('Dùng AI để hiểu câu hỏi và lệnh')).toHaveCount(0);
+  const request = page.waitForRequest('**/api/assistant/ask');
+  await page.getByRole('button', {name: 'Tháng này mình thu chi ra sao?'}).click();
+  expect((await request).postDataJSON().useAi).toBe(true);
+  // The real demo session stays local even with a simulated client capability.
+  await expect(page.locator('#assistant-thread')).toContainText('Phân tích tại chỗ');
 });
 
 test('chatbox báo cáo trả lời trên điện thoại và giữ lịch sử riêng theo tháng', async ({page}) => {
@@ -449,6 +484,25 @@ test('chi từ tích lũy và gắn giao dịch cũ chỉ tính chi đúng một
   await page.locator('#close-dialog').click();
   await navigate(page,'home');
   await expect(page.locator('.metric-value').nth(2)).toContainText('4.145.000');
+});
+
+test('font tiếng Việt và tiền tệ được tải tại chỗ, số tiền rõ trên màn hình hẹp', async ({page}) => {
+  await page.setViewportSize({width:390,height:844});
+  await openDemo(page);
+  await page.evaluate(() => document.fonts.ready);
+  const loaded = await page.evaluate(() => Array.from(document.fonts)
+    .filter(face => face.status === 'loaded').map(face => face.family.replaceAll('"','')));
+  expect(loaded).toEqual(expect.arrayContaining(['Be Vietnam Pro','Inter']));
+  await expect(page.locator('.metric-value').first()).toHaveCSS('font-variant-numeric','tabular-nums');
+  await page.evaluate(() => {
+    document.querySelector('.metrics').innerHTML = metric('Tổng số dư','−1.234.567.890.123 ₫','Theo sổ','wallet');
+  });
+  const lines = await page.locator('.metric-value').first().evaluate(el => el.clientHeight / parseFloat(getComputedStyle(el).lineHeight));
+  expect(lines).toBeLessThan(1.1);
+  await navigate(page,'transactions');
+  const table = page.locator('#table-results .table-wrap');
+  expect(await table.evaluate(el => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(1);
+  await assertNoHorizontalOverflow(page);
 });
 
 test('thiếu voice.js vẫn đăng nhập demo và dùng trợ lý bằng văn bản', async ({page}) => {

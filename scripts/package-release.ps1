@@ -8,7 +8,7 @@ if ($package.version -notmatch '^\d+\.\d+\.\d+$') { throw 'Expected a numeric re
 
 # Keep the release and the Docker build on the same explicit source allowlist.
 $sourceFiles = Get-Content -LiteralPath (Join-Path $projectRoot '.dockerignore') |
-    Where-Object { $_ -match '^!src/(client|server|shared)/[a-z0-9.-]+$' } |
+    Where-Object { $_ -match '^!src/(client(?:/fonts)?|server|shared)/[a-z0-9-]+\.(js|html|css|woff2|txt)$' } |
     ForEach-Object { $_.Substring(1) }
 $files = @($sourceFiles) + @(
     '.env.example', '.env.casso.example', '.gitignore', 'README.md',
