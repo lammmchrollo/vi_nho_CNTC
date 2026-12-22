@@ -8,7 +8,7 @@ const path = require('node:path');
 
 async function main() {
   const app = createApp({dbPath: ':memory:'});
-  const target = path.join(__dirname, '..', 'docs', 'slides-assets');
+  const target = path.join(__dirname, '..', 'docs', 'slides', 'assets');
   mkdirSync(target, {recursive: true});
   await new Promise(resolve => app.listen(0, '127.0.0.1', resolve));
   const base = `http://127.0.0.1:${app.address().port}`;

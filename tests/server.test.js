@@ -457,6 +457,13 @@ test('HTTP API bảo vệ tài khoản, tách dữ liệu và lưu bền vững'
     assert.match(page.response.headers.get('content-type'), /^text\/html/);
     assert.match(page.data, /<html lang="vi">/);
 
+    assert.ok(page.data.includes('<title>Ví Nhỏ</title>'));
+    assert.ok(page.data.includes('rel="icon" href="/favicon.svg"'));
+    const icon = await request(base, '/favicon.svg');
+    assert.equal(icon.response.status, 200);
+    assert.equal(icon.response.headers.get('content-type'), 'image/svg+xml');
+    assert.match(icon.data, /<svg /);
+
     const docsCss = await request(base, '/docs/docs.css');
     assert.equal(docsCss.response.status, 200);
     assert.match(docsCss.response.headers.get('content-type'), /^text\/css/);

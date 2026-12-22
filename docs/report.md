@@ -366,8 +366,8 @@ API trạng thái nguyên khối là thỏa hiệp phù hợp prototype: client 
 
 - src/server/http.js: HTTP server, static files, API, cookie, security headers, schema SQLite, prepared statements, transaction và ownership.
 - src/shared/model.js: quy tắc thuần cho validation, tổng hợp, ngân sách, mục tiêu, dự báo, hạn mức chi mỗi ngày, cảnh báo bất thường và bộ đọc nhập nhanh.
-- src/client/app.js: trạng thái UI, gọi API, form/dialog, render dashboard và import/export.
-- src/client/index.html và src/client/style.css: cấu trúc semantic, responsive, trạng thái focus.
+- src/client/js/app.js: trạng thái UI, gọi API, form/dialog, render dashboard và import/export.
+- src/client/index.html và src/client/styles/style.css: cấu trúc semantic, responsive, trạng thái focus.
 - Các tệp test: unit cho model và integration cho auth/API/isolation/persistence.
 
 

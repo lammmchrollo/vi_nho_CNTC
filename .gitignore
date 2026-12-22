@@ -37,4 +37,6 @@ docs/slides-preview/
 docs/slides-preview-8/
 docs/ViNho_7Slide_KiemTra.json
 docs/ViNho_8Slide_KiemTra.json
+docs/slides/slides-preview*/
+docs/slides/*_KiemTra.json
 .DS_Store

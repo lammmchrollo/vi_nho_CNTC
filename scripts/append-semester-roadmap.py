@@ -17,7 +17,7 @@ from pptx.enum.text import PP_ALIGN
 from pptx.util import Inches
 
 ROOT = Path(__file__).resolve().parents[1]
-DOCS = ROOT / 'docs'
+DOCS = ROOT / 'docs' / 'slides'
 SOURCE = DOCS / 'ViNho_ThuyetTrinh_7Slide.pptx'
 OUTPUT = DOCS / 'ViNho_ThuyetTrinh_8Slide.pptx'
 START = date(2026, 11, 13)

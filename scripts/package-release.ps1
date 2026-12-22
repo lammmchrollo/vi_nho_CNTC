@@ -8,7 +8,7 @@ if ($package.version -notmatch '^\d+\.\d+\.\d+$') { throw 'Expected a numeric re
 
 # Keep the release and the Docker build on the same explicit source allowlist.
 $sourceFiles = Get-Content -LiteralPath (Join-Path $projectRoot '.dockerignore') |
-    Where-Object { $_ -match '^!src/(client(?:/fonts)?|server|shared)/[a-z0-9-]+\.(js|html|css|woff2|txt)$' } |
+    Where-Object { $_ -match '^!src/(client(?:/(?:fonts|js|styles|assets))?|server|shared)/[a-z0-9-]+\.(js|html|css|svg|woff2|txt)$' } |
     ForEach-Object { $_.Substring(1) }
 $files = @($sourceFiles) + @(
     '.env.example', '.env.casso.example', '.gitignore', 'README.md',
@@ -18,8 +18,8 @@ $files = @($sourceFiles) + @(
     'tests/browser.spec.js', 'tests/e2e-server.cjs', 'tests/casso-check.test.cjs', 'tests/wallet-backup.test.cjs', 'tests/assistant.test.cjs',
     'scripts/check-casso.cjs', 'scripts/check-mail.cjs', 'scripts/ViNhoOTP.gs', 'scripts/wallet-backup.cjs',
     'scripts/windows-service.ps1', 'scripts/WindowsTaskLauncher.cs', 'scripts/package-release.ps1', 'scripts/export-documents.py',
-    'docs/GMAIL_SETUP.md', 'docs/security-auth.md', 'docs/report.md', 'docs/presentation.md',
-    'docs/docs.css', 'docs/presentation.js', 'docs/screenshots/dashboard.png',
+    'docs/assistant.md', 'docs/operations.md', 'docs/GMAIL_SETUP.md', 'docs/security-auth.md', 'docs/report.md', 'docs/presentation.md',
+    'docs/slides/ViNho_ThuyetTrinh_8Slide.pptx', 'docs/docs.css', 'docs/presentation.js', 'docs/screenshots/dashboard.png',
     'docs/screenshots/mobile.png', 'docs/screenshots/reports.png'
 )
 

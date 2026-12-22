@@ -3,11 +3,11 @@ param()
 
 $ErrorActionPreference = 'Stop'
 $root = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
-$output = Join-Path $root ('submission/cloud-1.0-' + [guid]::NewGuid().ToString('N').Substring(0,8))
+$output = Join-Path $root ('submission/cloud-' + [guid]::NewGuid().ToString('N').Substring(0,8))
 $null = New-Item -ItemType Directory -Path $output
 # Keep the release and the Docker build on the same explicit source allowlist.
 $sourceFiles = Get-Content -LiteralPath (Join-Path $root '.dockerignore') |
-    Where-Object { $_ -match '^!src/(client(?:/fonts)?|server|shared)/[a-z0-9-]+\.(js|html|css|woff2|txt)$' } |
+    Where-Object { $_ -match '^!src/(client(?:/(?:fonts|js|styles|assets))?|server|shared)/[a-z0-9-]+\.(js|html|css|svg|woff2|txt)$' } |
     ForEach-Object { $_.Substring(1) }
 $files = @($sourceFiles) + @(
     'Dockerfile', '.dockerignore', 'railway.toml', 'package.json', 'package-lock.json',
