@@ -204,7 +204,54 @@ function messageFor({to, code, purpose, expiresInMinutes}, from) {
   };
 }
 
+function brevoMailer(env, fetcher) {
+  const key = value(env, 'BREVO_API_KEY');
+  const email = value(env, 'BREVO_SENDER_EMAIL');
+  assertNoControl(key, 'BREVO_API_KEY', 1024);
+  if (!validEmail(email)) throw configurationError('BREVO_SENDER_EMAIL phải là địa chỉ email đã xác minh.');
+
+  async function request(path, body) {
+    const response = await fetcher('https://api.brevo.com/v3/' + path, {
+      method: body ? 'POST' : 'GET',
+      headers: {'api-key': key, 'Content-Type': 'application/json', Accept: 'application/json'},
+      body: body ? JSON.stringify(body) : undefined,
+      redirect: 'error', signal: AbortSignal.timeout(10000)
+    });
+    if (!response.ok) throw new Error('Brevo HTTP ' + response.status);
+    return response.json();
+  }
+
+  return Object.freeze({
+    isConfigured: true,
+    verify: async () => {
+      const {senders} = await request('senders').catch(() => {
+        throw Object.assign(new Error('Không kiểm tra được Brevo. Kiểm tra khóa API, quyền đọc người gửi và mạng.'),
+          {code: 'MAIL_VERIFICATION_FAILED'});
+      });
+      if (!Array.isArray(senders) || !senders.some(s => s?.active === true && s.email?.toLowerCase() === email.toLowerCase())) {
+        throw Object.assign(new Error('Địa chỉ gửi chưa được kích hoạt trong Brevo.'), {code: 'MAIL_VERIFICATION_FAILED'});
+      }
+    },
+    sendOtp: async options => {
+      const message = messageFor(options ?? {}, email);
+      try {
+        const {messageId} = await request('smtp/email', {
+          sender: {name: 'Ví Nhỏ', email}, to: [{email: message.to}],
+          subject: message.subject, textContent: message.text, htmlContent: message.html
+        });
+        if (typeof messageId === 'string' && messageId.trim()) return {messageId};
+      } catch {
+        // Provider responses can contain recipient details. Never forward them to clients or logs.
+      }
+      throw Object.assign(new Error('Không thể gửi email xác thực qua Brevo.'), {code: 'MAIL_DELIVERY_FAILED'});
+    }
+  });
+}
+
 function createMailer(env = process.env, dependencies = {}) {
+  if (value(env, 'BREVO_API_KEY') || value(env, 'BREVO_SENDER_EMAIL')) {
+    return brevoMailer(env, dependencies.fetcher ?? fetch);
+  }
   const config = smtpConfiguration(env);
   if (!config) {
     return Object.freeze({

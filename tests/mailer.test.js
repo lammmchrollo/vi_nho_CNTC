@@ -4,6 +4,52 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const {createMailer} = require('../src/server/mailer');
 
+const brevoEnv = {BREVO_API_KEY: 'fake-api-key', BREVO_SENDER_EMAIL: 'sender@example.org'};
+const otp = {to: 'student@example.org', purpose: 'register', code: '023456', expiresInMinutes: 5};
+
+test('Brevo kiểm tra người gửi và gửi OTP qua HTTPS cho cả bốn luồng', async () => {
+  const requests = [];
+  const mailer = createMailer(smtpEnv(brevoEnv), {fetcher: async (url, options) => {
+    requests.push({url, ...options});
+    return options.method === 'GET'
+      ? Response.json({senders: [{email: brevoEnv.BREVO_SENDER_EMAIL, active: true}]})
+      : Response.json({messageId: 'queued'}, {status: 201});
+  }});
+  assert.equal(mailer.isConfigured, true);
+  await mailer.verify();
+  assert.equal(requests[0].url, 'https://api.brevo.com/v3/senders');
+  for (const purpose of ['register', 'password_change', 'password_reset', 'email_verification']) {
+    assert.deepEqual(await mailer.sendOtp({...otp, purpose}), {messageId: 'queued'});
+    const request = requests.at(-1);
+    assert.equal(request.url, 'https://api.brevo.com/v3/smtp/email');
+    assert.equal(request.method, 'POST');
+    assert.equal(request.headers['api-key'], brevoEnv.BREVO_API_KEY);
+    assert.equal(request.redirect, 'error');
+    const body = JSON.parse(request.body);
+    assert.deepEqual(body.to, [{email: otp.to}]);
+    assert.equal(body.sender.email, brevoEnv.BREVO_SENDER_EMAIL);
+    assert.ok(body.htmlContent.includes(otp.code) && body.textContent.includes(otp.code));
+    assert.ok(!request.body.includes(brevoEnv.BREVO_API_KEY));
+  }
+  await assert.rejects(mailer.sendOtp({...otp, to: 'bad'}), {code: 'INVALID_EMAIL_ADDRESS'});
+  assert.equal(requests.length, 5);
+});
+
+test('Brevo từ chối cấu hình thiếu, người gửi chưa xác minh và lỗi gửi', async () => {
+  for (const env of [{BREVO_API_KEY:'test'}, {BREVO_SENDER_EMAIL:'x@example.org'}, {...brevoEnv, BREVO_SENDER_EMAIL:'bad'}]) {
+    assert.throws(() => createMailer(env), {code: 'MAILER_CONFIGURATION_ERROR'});
+  }
+  const mailer = createMailer(brevoEnv, {fetcher: async () =>
+    Response.json({senders: [{email: brevoEnv.BREVO_SENDER_EMAIL, active: false}]})});
+  await assert.rejects(mailer.verify(), {code: 'MAIL_VERIFICATION_FAILED'});
+  await assert.rejects(mailer.sendOtp(otp), {code: 'MAIL_DELIVERY_FAILED'});
+  for (const status of [401, 403, 429, 503]) {
+    const failed = createMailer(brevoEnv, {fetcher: async () => Response.json(otp, {status})});
+    await assert.rejects(failed.sendOtp(otp), e => e.code === 'MAIL_DELIVERY_FAILED' && !e.message.includes(otp.code));
+    await assert.rejects(failed.verify(), {code: 'MAIL_VERIFICATION_FAILED'});
+  }
+});
+
 const smtpEnv = (overrides = {}) => ({
   NODE_ENV: 'production',
   SMTP_HOST: 'smtp.example.com',
