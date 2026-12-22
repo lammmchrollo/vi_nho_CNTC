@@ -16,7 +16,7 @@ $files = @($sourceFiles) + @(
     'server.js', 'Dockerfile', '.dockerignore', 'railway.toml', 'scripts/package-cloud.ps1',
     'tests/model.test.js', 'tests/server.test.js', 'tests/auth.test.js', 'tests/mailer.test.js', 'playwright.config.js',
     'tests/browser.spec.js', 'tests/e2e-server.cjs', 'tests/casso-check.test.cjs', 'tests/wallet-backup.test.cjs', 'tests/assistant.test.cjs',
-    'scripts/check-casso.cjs', 'scripts/check-mail.cjs', 'scripts/wallet-backup.cjs',
+    'scripts/check-casso.cjs', 'scripts/check-mail.cjs', 'scripts/ViNhoOTP.gs', 'scripts/wallet-backup.cjs',
     'scripts/windows-service.ps1', 'scripts/WindowsTaskLauncher.cs', 'scripts/package-release.ps1', 'scripts/export-documents.py',
     'docs/GMAIL_SETUP.md', 'docs/security-auth.md', 'docs/report.md', 'docs/presentation.md',
     'docs/docs.css', 'docs/presentation.js', 'docs/screenshots/dashboard.png',

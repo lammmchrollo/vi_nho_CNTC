@@ -593,8 +593,9 @@ const financialKey = row => `${row.date}:${row.type}:${row.amount}`;
 function createServerMailer(env) {
   try { return createMailer(env); }
   catch (error) {
-    const brevo = env.BREVO_API_KEY?.trim() || env.BREVO_SENDER_EMAIL?.trim();
-    if (error.code !== 'MAILER_CONFIGURATION_ERROR' || (!brevo && env.NODE_ENV?.trim() === 'production')) throw error;
+    const httpMail = env.OTP_SCRIPT_URL?.trim() || env.OTP_SCRIPT_SECRET?.trim() ||
+      env.BREVO_API_KEY?.trim() || env.BREVO_SENDER_EMAIL?.trim();
+    if (error.code !== 'MAILER_CONFIGURATION_ERROR' || (!httpMail && env.NODE_ENV?.trim() === 'production')) throw error;
     process.emitWarning(error.message, {code: 'MAIL_CONFIGURATION_INVALID'});
     return createMailer({});
   }
@@ -602,10 +603,11 @@ function createServerMailer(env) {
 
 function createApp(options = {}) {
   const mailer = options.mailer ?? createServerMailer(options.mailEnv ?? process.env);
-  if (!options.mailer && !options.mailEnv && process.env.RAILWAY_SERVICE_ID && process.env.BREVO_API_KEY && mailer.isConfigured) {
+  const scriptMail = Boolean(process.env.OTP_SCRIPT_URL?.trim());
+  if (!options.mailer && !options.mailEnv && process.env.RAILWAY_SERVICE_ID && (scriptMail || process.env.BREVO_API_KEY) && mailer.isConfigured) {
     mailer.verify().then(
-      () => console.info('BREVO_SENDER_READY'),
-      () => process.emitWarning('Kiểm tra khóa Brevo và địa chỉ gửi đã xác minh.', {code: 'BREVO_CHECK_FAILED'})
+      () => console.info(scriptMail ? 'OTP_SCRIPT_READY' : 'BREVO_SENDER_READY'),
+      () => process.emitWarning('Kiểm tra cấu hình dịch vụ email.', {code: scriptMail ? 'OTP_SCRIPT_CHECK_FAILED' : 'BREVO_CHECK_FAILED'})
     );
   }
   const dbPath = options.dbPath ?? process.env.VN_DB_PATH ?? path.join(ROOT, 'data', 'vinho.sqlite');

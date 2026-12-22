@@ -7,6 +7,45 @@ const {createMailer} = require('../src/server/mailer');
 const brevoEnv = {BREVO_API_KEY: 'fake-api-key', BREVO_SENDER_EMAIL: 'sender@example.org'};
 const otp = {to: 'student@example.org', purpose: 'register', code: '023456', expiresInMinutes: 5};
 
+test('Apps Script nhận yêu cầu đã ký, không gửi lại và không chuyển tiếp dữ liệu qua redirect', async () => {
+  const env = {OTP_SCRIPT_URL: 'https://script.google.com/macros/s/test/exec', OTP_SCRIPT_SECRET: 'a'.repeat(64)};
+  const messages = [];
+  const cache = new Map();
+  const runtime = {
+    PropertiesService: {getScriptProperties: () => ({getProperty: key => env[key]})},
+    ContentService: {MimeType: {JSON: 'json'}, createTextOutput: s => ({setMimeType: () => JSON.parse(s)})},
+    MailApp: {sendEmail: msg => messages.push(msg), getRemainingDailyQuota: () => 3},
+    Utilities: {Charset: {UTF_8: 'utf8'}, base64Encode: b => b.toString('base64'),
+      computeHmacSha256Signature: (s, k) => require('node:crypto').createHmac('sha256', k).update(s).digest()},
+    CacheService: {getScriptCache: () => ({get: k => cache.get(k), put: k => cache.set(k, true)})},
+    LockService: {getScriptLock: () => ({waitLock() {}, releaseLock() {}})}
+  };
+  require('node:vm').runInNewContext(require('node:fs').readFileSync(require.resolve('../scripts/ViNhoOTP.gs'), 'utf8'), runtime);
+  let result, event;
+  const fetcher = async (url, opts) => {
+    if (url === env.OTP_SCRIPT_URL) {
+      assert.ok(!opts.body.includes(env.OTP_SCRIPT_SECRET));
+      event = {postData: {contents: opts.body}};
+      result = runtime.doPost(event);
+      return Response.redirect('https://script.googleusercontent.com/macros/echo');
+    }
+    assert.equal(opts.method, 'GET');
+    assert.equal(opts.body, undefined);
+    return Response.json(result);
+  };
+  const mailer = createMailer(env, {fetcher});
+  await mailer.verify();
+  assert.equal(messages.length, 0);
+  await mailer.sendOtp(otp);
+  assert.equal(messages[0].to, otp.to);
+  assert.ok(messages[0].body.includes(otp.code));
+  assert.equal(runtime.doPost(event).ok, false);
+  const wrong = createMailer({...env, OTP_SCRIPT_SECRET: 'b'.repeat(64)}, {fetcher});
+  await assert.rejects(wrong.sendOtp(otp), {code: 'MAIL_DELIVERY_FAILED'});
+  assert.equal(messages.length, 1);
+  assert.throws(() => createMailer({...env, OTP_SCRIPT_URL:'https://example.org/exec'}), {code:'MAILER_CONFIGURATION_ERROR'});
+});
+
 test('Brevo kiểm tra người gửi và gửi OTP qua HTTPS cho cả bốn luồng', async () => {
   const requests = [];
   const mailer = createMailer(smtpEnv(brevoEnv), {fetcher: async (url, options) => {

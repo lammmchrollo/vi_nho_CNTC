@@ -1,6 +1,7 @@
 'use strict';
 
 const nodemailer = require('nodemailer');
+const {createHmac, randomUUID} = require('node:crypto');
 
 const SMTP_KEYS = [
   'SMTP_HOST',
@@ -248,7 +249,50 @@ function brevoMailer(env, fetcher) {
   });
 }
 
+function scriptMailer(env, fetcher) {
+  const url = value(env, 'OTP_SCRIPT_URL');
+  const key = value(env, 'OTP_SCRIPT_SECRET');
+  if (!/^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(url) || !/^[a-f0-9]{64}$/.test(key)) {
+    throw configurationError('Kiểm tra OTP_SCRIPT_URL và OTP_SCRIPT_SECRET.');
+  }
+
+  async function request(data) {
+    const payload = JSON.stringify({...data, time: Date.now(), nonce: randomUUID()});
+    const signature = createHmac('sha256', key).update(payload).digest('base64');
+    const signal = AbortSignal.timeout(20000);
+    let response = await fetcher(url, {
+      method: 'POST', headers: {'Content-Type': 'application/json'},
+      body: JSON.stringify({payload, signature}), redirect: 'manual', signal
+    });
+    // ContentService returns a one-time URL. Follow it with a clean GET only.
+    if ([302, 303].includes(response.status)) {
+      const target = new URL(response.headers.get('location'));
+      if (target.origin !== 'https://script.googleusercontent.com') return false;
+      response = await fetcher(target.href, {method: 'GET', redirect: 'error', signal});
+    }
+    return response.ok && (await response.json())?.ok === true;
+  }
+
+  return Object.freeze({
+    isConfigured: true,
+    verify: async () => {
+      if (!await request({action: 'check'}).catch(() => false)) {
+        throw Object.assign(new Error('Kiểm tra URL, khóa, quyền và hạn mức Apps Script.'), {code: 'MAIL_VERIFICATION_FAILED'});
+      }
+    },
+    sendOtp: async options => {
+      const {to, subject, text} = messageFor(options ?? {}, '');
+      if (!await request({action: 'otp', to, subject, text}).catch(() => false)) {
+        throw Object.assign(new Error('Apps Script chưa xác nhận gửi OTP.'), {code: 'MAIL_DELIVERY_FAILED'});
+      }
+    }
+  });
+}
+
 function createMailer(env = process.env, dependencies = {}) {
+  if (value(env, 'OTP_SCRIPT_URL') || value(env, 'OTP_SCRIPT_SECRET')) {
+    return scriptMailer(env, dependencies.fetcher ?? fetch);
+  }
   if (value(env, 'BREVO_API_KEY') || value(env, 'BREVO_SENDER_EMAIL')) {
     return brevoMailer(env, dependencies.fetcher ?? fetch);
   }
