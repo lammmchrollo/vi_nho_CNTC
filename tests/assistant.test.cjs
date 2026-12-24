@@ -227,3 +227,52 @@ test('lệnh tiếng Việt tạo bản xem trước hợp lệ và không sửa
   assert.equal(choose('bạn A').next,undefined);
   assert.equal(draft.waiting,'debt');
 });
+
+test('nhận tháng được hỏi trong câu và từ chối so sánh hai tháng cách nhau', () => {
+  const {questionMonth} = require('../src/server/assistant');
+  const ask = (text, today = '2026-12-22', selected = '2026-12') => questionMonth(text, selected, today);
+  assert.equal(ask('Tháng 10 tôi chi bao nhiêu?').month, '2026-10');
+  assert.equal(ask('Tháng 10/2025 chi bao nhiêu?').month, '2025-10');
+  assert.equal(ask('Tháng 10 tôi chi bao nhiêu?', '2027-01-05', '2027-01').month, '2026-10');
+  assert.equal(ask('Tháng trước chi bao nhiêu?').month, '2026-11');
+  assert.equal(ask('So với tháng trước thì sao?').month, '2026-12');
+  assert.equal(ask('Tháng 11 so với tháng 10 thế nào?').month, '2026-11');
+  assert.equal(ask('Tháng 12 so với tháng 9 thế nào?').unsupported, true);
+  assert.equal(ask('Mỗi tháng 5 triệu có đủ không?').month, '2026-12');
+  assert.equal(ask('Danh mục nào chi nhiều nhất?').month, '2026-12');
+});
+
+test('thử khoản mua đọc đúng giá khi tên hàng có số', async () => {
+  const assistant = createFinancialAssistant({env: {}});
+  assert.equal((await assistant.interpret('Nếu mua iPhone 15 giá 20 triệu thì sao?')).amount, 20000000);
+  assert.equal((await assistant.interpret('Nếu mua iPhone 15 thì sao?')).amount, null);
+});
+
+test('nhận câu hỏi về mức có thể chi, dự báo, điểm và tên gọi thường ngày của danh mục', async () => {
+  const assistant = createFinancialAssistant({env: {}});
+  const topic = async text => (await assistant.interpret(text)).topic;
+  assert.equal(await topic('Hôm nay còn được chi bao nhiêu?'), 'allowance');
+  assert.equal(await topic('Tôi có thể chi bao nhiêu mỗi ngày?'), 'allowance');
+  assert.equal(await topic('Cuối tháng tôi sẽ chi bao nhiêu?'), 'forecast');
+  assert.equal(await topic('Vì sao điểm 83?'), 'health');
+  assert.equal(await topic('Khi nào mua được laptop?'), 'plan');
+  assert.equal(await topic('Tháng này mình thu chi ra sao?'), 'cashflow');
+  assert.deepEqual(await assistant.interpret('Tiền ăn tháng này bao nhiêu?'), {topic: 'spending', category: 'Ăn uống', mode: 'local'});
+});
+
+test('trợ lý trả mức có thể chi và dự báo trùng với trang Tổng quan', () => {
+  const Wallet = require('../src/shared/model');
+  const today = '2026-12-22', month = '2026-12', wallet = Wallet.seed(today);
+  const {answerQuestion} = require('../src/server/assistant');
+  const allowance = answerQuestion(wallet, month, {topic: 'allowance'}, today);
+  assert.equal(allowance.facts[0].amount, 4428);
+  assert.equal(allowance.facts[0].amount, Wallet.safeToSpend(wallet, month, today).perDay);
+  assert.equal(answerQuestion(wallet, month, {topic: 'forecast'}, today).facts[0].amount, 5309545);
+});
+
+test('phân biệt khoản chi ngắn với câu hỏi có nên mua', () => {
+  const Agent = require('../src/server/agent');
+  assert.equal(Agent.detect('Trà sữa 45k')?.kind, 'expense');
+  assert.equal(Agent.detect('Mua điện thoại 5 triệu được không?'), null);
+  assert.equal(Agent.detect('Ăn sáng 35 nghìn')?.kind, 'expense');
+});

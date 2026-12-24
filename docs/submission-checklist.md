@@ -2,7 +2,7 @@
 
 ## A. Thông tin bắt buộc
 
-- [ ] Thay [ĐIỀN TÊN TRƯỜNG], khoa/bộ môn, giảng viên, lớp, ngày nộp.
+- [ ] Kiểm tra tên trường, môn học, giảng viên và ngày nộp trên bìa báo cáo.
 - [ ] Điền đầy đủ họ tên và MSSV của từng thành viên.
 - [ ] Nếu là bài nhóm, thêm bảng phân công có bằng chứng commit/công việc; không bịa tỷ lệ.
 - [ ] Kiểm tra tiêu đề đúng: **Hệ thống quản lý tài chính cá nhân**; thương hiệu **Ví Nhỏ**.

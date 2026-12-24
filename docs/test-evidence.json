@@ -1,6 +1,8 @@
 {
-  "command": "npm test",
-  "summary": "29 tests, 29 pass, 0 fail (18 model tests và 11 backend/API tests; gồm 10 subtests trong backend suite)",
-  "verified_at": "2026-11-12",
-  "note": "Node.js có thể in cảnh báo experimental cho node:sqlite; đây là cảnh báo runtime dự kiến trên Node 22, không phải test failure. Hãy cập nhật tệp này nếu test suite thay đổi rồi chạy lại scripts/export-documents.py."
+  "command": "npm test; npm run test:e2e",
+  "summary": "npm test: 96 tests, 96 pass, 0 fail. Playwright: 24 tests, 24 pass, 0 fail.",
+  "version": "2.5.1",
+  "environment": "Node.js 22.24.0, Linux, Chrome",
+  "verified_at": "2026-12-24",
+  "note": "Cập nhật tệp này sau mỗi lần thay đổi bộ kiểm thử."
 }

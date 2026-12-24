@@ -54,7 +54,7 @@ function mentionsGoal(question) {
 }
 
 function readOnly(question) {
-  return /\b(neu|gia su|bao nhieu|tai sao|the nao|co nen|bao lau|khong muon|dung|huy|no ai|con no gi|no nhung ai|no nao|duoc may|con thieu|tien do|ra sao|da tang|da giam|khong them|khong rut)\b/.test(fold(question));
+  return /\b(neu|gia su|bao nhieu|tai sao|the nao|co nen|bao lau|khi nao|bao gio|duoc khong|nen mua|du bao|khong muon|dung|huy|no ai|con no gi|no nhung ai|no nao|duoc may|con thieu|tien do|ra sao|da tang|da giam|khong them|khong rut)\b/.test(fold(question));
 }
 
 function detect(question) {
@@ -89,7 +89,8 @@ function detect(question) {
   if (/\b(toi no|toi vay|minh no|them no|them khoan vay|ghi no|minh vay)\b/.test(q)) return {kind:'borrow'};
   if (/\b(them khoan thu|ghi thu|nhan luong|nhan duoc|thu nhap moi|vua nhan)\b/.test(q)) return {kind:'income'};
   if (/\b(ghi chi|them khoan chi|them chi tieu)\b/.test(q)) return {kind:'expense'};
-  if (extractAmount(question).amount && /\b(an|mua|het|chi|grab|uong|tra tien|xang|ca phe|luong)\b/.test(q)) {
+  if (extractAmount(question).amount && (![null, 'Khác'].includes(Wallet.parseQuick(question)?.category ?? null) ||
+    /\b(an|mua|het|chi|grab|uong|tra tien|xang|ca phe|luong)\b/.test(q))) {
     return {kind:Wallet.parseQuick(question)?.type === 'in' || /\bluong\b/.test(q) ? 'income' : 'expense'};
   }
   return null;

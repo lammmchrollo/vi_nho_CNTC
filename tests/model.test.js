@@ -270,3 +270,48 @@ test('không đưa ra dự báo bằng không khi chưa ghi chi tiêu đã xảy
   assert.equal(Wallet.forecast(rows,'2026-11','2026-11-10').projectedExpense,null);
   assert.equal(Wallet.forecast([],'2026-11','2026-11-10').method,'unavailable');
 });
+
+test('đọc giá tiền khi câu có thêm số hiệu hoặc số lượng', () => {
+  const day = '2026-12-22';
+  const amount = text => Wallet.parseQuick(text, day)?.amount;
+  assert.equal(amount('mua áo 2 cái 300k'), 300000);
+  assert.equal(Wallet.parseQuick('mua áo 2 cái 300k', day).note, 'Mua áo 2 cái');
+  assert.equal(amount('iPhone 15 giá 20 triệu'), 20000000);
+  assert.equal(amount('mua 2 vé 300000'), 300000);
+  assert.equal(amount('điện thoại 5 triệu rưỡi'), 5500000);
+  assert.equal(amount('ăn trưa 1tr2'), 1200000);
+  assert.equal(amount('sách 120.000 đồng'), 120000);
+  assert.equal(amount('sửa xe 1 500 000'), 1500000);
+});
+
+test('safeToSpend không trừ tiền tiết kiệm hai lần sau khi góp trong tháng', () => {
+  const today = '2026-12-22', month = '2026-12';
+  const state = Wallet.seed(today);
+  const before = Wallet.safeToSpend(state, month, today);
+  assert.deepEqual([before.goalReserve, before.available], [1785715, 44285]);
+  state.finance = require('../src/shared/finance').ledger(state);
+  const add = (goal, delta) => {
+    goal.saved += delta;
+    state.finance.history.push({goal: goal.id, name: goal.name, date: today, delta, reason: 'Tích lũy thêm', tx: null});
+  };
+  add(state.goals[0], 285715);
+  assert.equal(Wallet.safeToSpend(state, month, today).goalReserve, 1500000);
+  add(state.goals[0], 1000000);
+  add(state.goals[1], 500000);
+  const after = Wallet.safeToSpend(state, month, today);
+  assert.deepEqual([after.goalReserve, after.available, after.perDay], [0, 44285, 4428]);
+  assert.ok(Wallet.safeToSpend(state, '2027-01', '2027-01-05').goalReserve > 0);
+});
+
+test('safeToSpend vẫn trừ khoản định kỳ đã ghi nhưng chưa tới ngày', () => {
+  const today = '2026-12-22', month = '2026-12';
+  const state = Wallet.seed(today);
+  state.recurring.push({id: 'net', type: 'out', category: 'Giải trí', amount: 200000, note: '', day: 28, startMonth: month, active: true});
+  const before = Wallet.safeToSpend(state, month, today).available;
+  const recorded = Wallet.applyRecurring(state, month).state;
+  assert.equal(recorded.transactions.at(-1).date, '2026-12-28');
+  assert.equal(Wallet.safeToSpend(recorded, month, today).available, before);
+  const later = Wallet.safeToSpend(recorded, month, '2026-12-28');
+  assert.equal(later.pendingFixed, 0);
+  assert.equal(later.cash, 11330000 - 200000);
+});

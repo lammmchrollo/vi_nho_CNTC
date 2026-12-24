@@ -6,6 +6,18 @@ Với sổ cá nhân trên máy chủ đã cấu hình Gemini, trợ lý tự b�
 
 Khi API lỗi hoặc đạt hạn mức hỏi AI, chatbox dùng phân tích tại chỗ. Cuộc trò chuyện được giữ theo tháng trong tab đang dùng và xóa khi tải lại trang hoặc đăng xuất.
 
+### Hỏi theo tháng và thử khoản mua
+
+- “Tháng 10 tôi chi bao nhiêu?”, “Tháng trước chi gì nhiều nhất?” trả lời đúng tháng được hỏi và ghi rõ tháng trong câu trả lời. Không nêu tháng thì dùng tháng đang chọn.
+- Trợ lý chỉ so sánh hai tháng liền nhau.
+- “Nếu mua iPhone 15 giá 20 triệu thì sao?” lấy số có đơn vị tiền làm giá. Nếu câu chưa có giá, trợ lý yêu cầu nhập số tiền.
+
+### Mức có thể chi và dự báo
+
+- “Hôm nay còn được chi bao nhiêu?” trả lời mức chi mỗi ngày kèm từng khoản đã trừ, trùng với trang Tổng quan.
+- “Cuối tháng tôi sẽ chi bao nhiêu?” trả lời ước tính chi cả tháng.
+- “Mua điện thoại 5 triệu được không?” là câu hỏi thử khoản mua, không tạo giao dịch.
+
 ### Ra lệnh bằng tiếng Việt
 
 Gõ lệnh hoặc chọn **Micro**, cấp quyền, kiểm tra lời vừa nhận rồi nhấn **Gửi**. Trình duyệt có thể chuyển âm thanh đến dịch vụ nhận dạng giọng nói. Tránh đọc mật khẩu, OTP hoặc thông tin nhạy cảm.

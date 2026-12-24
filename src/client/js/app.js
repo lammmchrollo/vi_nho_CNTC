@@ -22,6 +22,7 @@ let activeCommand = false;
 const voiceAvailable = typeof bindVoice === "function";
 let assistantChats = new Map();
 const assistantPrompts = [
+  'Hôm nay còn được chi bao nhiêu?',
   'Tháng này mình thu chi ra sao?',
   'Danh mục nào chi nhiều nhất?',
   'Danh mục nào tăng nhiều nhất so với tháng trước?',
@@ -557,7 +558,7 @@ function assistantPanel() {
     <div class="assistant-thread" id="assistant-thread" role="log" aria-label="Hỏi đáp tài chính" tabindex="0"></div>
     <details class="command-examples" open><summary>Gợi ý câu hỏi và lệnh</summary>
       <div class="assistant-prompts" aria-label="Câu hỏi gợi ý">${prompts}</div>
-      <div class="assistant-prompts">${['Chuyển 50.000 từ MB sang MoMo','Thêm tôi nợ bạn A 1 triệu đồng','Ăn sáng 35 nghìn','Xóa nợ cũ của tôi','Mở trang báo cáo'].map(q =>
+      <div class="assistant-prompts">${['Chuyển 50.000 từ Tiền mặt sang MB','Thêm tôi nợ bạn A 1 triệu đồng','Ăn sáng 35 nghìn','Đặt ngân sách mua sắm 500 nghìn','Mở trang báo cáo'].map(q =>
         `<button type="button" class="secondary" data-example>${q}</button>`).join('')}</div>
     </details>
     <form id="assistant-form" class="assistant-form">

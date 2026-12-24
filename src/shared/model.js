@@ -287,11 +287,13 @@ const Wallet = (() => {
     const rows = period(state.transactions, month).filter(row => row.date <= today);
     const totals = summary(rows);
     const {matches} = matchRecurring(state.transactions, state.recurring, month);
-    const pending = matches.filter(match => !match.row);
-    const pendingIncome = pending.filter(match => match.rule.type === 'in').reduce((sum, match) => sum + match.rule.amount, 0);
-    const pendingFixed = pending.filter(match => match.rule.type === 'out').reduce((sum, match) => sum + match.rule.amount, 0);
+    // A row dated later this month is not in the balance yet, so it is still pending.
+    const pending = matches.filter(match => !match.row || match.row.date > today)
+      .map(({rule, row}) => ({type: rule.type, amount: row?.amount ?? rule.amount}));
+    const pendingIncome = pending.filter(item => item.type === 'in').reduce((sum, item) => sum + item.amount, 0);
+    const pendingFixed = pending.filter(item => item.type === 'out').reduce((sum, item) => sum + item.amount, 0);
     const goalReserve = state.goals.filter(goal => goal.saved < goal.target && goal.deadline >= today)
-      .reduce((sum, goal) => sum + goalProgress(goal, today).monthlyNeeded, 0);
+      .reduce((sum, goal) => sum + goalNeededThisMonth(state, goal, today), 0);
     const {cash, reserved, due} = Finance.snapshot(state, today);
     const available = cash - reserved - pendingFixed - goalReserve - due;
     const projected = available + pendingIncome;
@@ -349,9 +351,30 @@ const Wallet = (() => {
   };
 
   // Parses short Vietnamese notes such as "ăn trưa 35k", "+3tr lương", "grab 50k hôm qua", "sách 120.000 3/11".
+  // A number with a money unit wins over a bare one, so "iPhone 15 giá 20 triệu" reads as 20 triệu.
+  // Among bare numbers the largest is the price: "mua 2 vé 300000".
+  function findAmount(text) {
+    const pattern = /(\d{1,3}(?: \d{3})+(?![\d.,])(?!\s*(?:tỷ|tỉ|ty|triệu|trieu|tr|m|nghìn|nghin|ngàn|ngan|k)(?![\p{L}]))|\d+(?:[.,]\d+)*)\s*(tỷ|tỉ|ty|triệu|trieu|tr|m|nghìn|nghin|ngàn|ngan|k|đồng|đ|d|vnd)?(\d{1,3})?(?:\s+(rưỡi))?(?![\p{L}\d])/giu;
+    const scales = {'tỷ': 1e9, 'tỉ': 1e9, ty: 1e9, 'triệu': 1e6, trieu: 1e6, tr: 1e6, m: 1e6,
+      'nghìn': 1000, nghin: 1000, 'ngàn': 1000, ngan: 1000, k: 1000};
+    const found = [...text.normalize('NFC').matchAll(pattern)].map(match => {
+      const unit = (match[2] || '').toLowerCase();
+      const scale = scales[unit];
+      let amount;
+      if (scale) {
+        let number = Number(match[1].replace(',', '.'));
+        if (match[3] && scale >= 1e6) number += Number(match[3]) / 10 ** match[3].length;
+        if (match[4]) number += 0.5;
+        amount = Math.round(number * scale);
+      } else amount = Number(match[1].replace(/[., ]/g, ''));
+      return {amount, hasUnit: Boolean(unit), index: match.index, length: match[0].length};
+    });
+    return found.find(item => item.hasUnit) ?? found.sort((a, b) => b.amount - a.amount)[0] ?? null;
+  }
+
   function parseQuick(text, today = localDate()) {
     if (typeof text !== 'string' || !validDate(today)) return null;
-    let source = text.trim().slice(0, 200);
+    let source = text.normalize('NFC').trim().slice(0, 200);
     if (!source) return null;
     let date = today;
     const shiftDay = days => {
@@ -369,23 +392,9 @@ const Wallet = (() => {
       source = source.replace(explicit[0], ' ');
     }
 
-    let amount = null;
-    const amountPattern = /(\d+(?:[.,]\d+)*)\s*(triệu|trieu|tr|m|nghìn|nghin|ngàn|ngan|k|đ|d|vnd)?(\d{1,3})?(?![\p{L}\d])/iu;
-    const match = source.match(amountPattern);
-    if (match) {
-      const unit = (match[2] || '').toLowerCase();
-      const raw = match[1];
-      let number;
-      if (['triệu', 'trieu', 'tr', 'm', 'nghìn', 'nghin', 'ngàn', 'ngan', 'k'].includes(unit)) {
-        number = Number(raw.replace(',', '.'));
-        const scale = ['k', 'nghìn', 'nghin', 'ngàn', 'ngan'].includes(unit) ? 1000 : 1000000;
-        if (match[3] && scale === 1000000) number += Number(match[3]) / 10 ** match[3].length;
-        amount = Math.round(number * scale);
-      } else {
-        amount = Number(raw.replace(/[.,]/g, ''));
-      }
-      source = (source.slice(0, match.index) + ' ' + source.slice(match.index + match[0].length)).trim();
-    }
+    const found = findAmount(source);
+    const amount = found?.amount;
+    if (found) source = (source.slice(0, found.index) + ' ' + source.slice(found.index + found.length)).trim();
     if (!validAmount(amount)) return null;
 
     let type = 'out';
@@ -415,6 +424,18 @@ const Wallet = (() => {
     }
     const monthlyNeeded = remaining === 0 ? 0 : monthsRemaining ? Math.ceil(remaining / monthsRemaining) : remaining;
     return {percent, remaining, monthlyNeeded, monthsRemaining};
+  }
+
+  // What is still to be set aside this month. Money already added this month counts towards the
+  // month's share; the opening amount of a new goal does not.
+  function goalNeededThisMonth(state, goal, today = localDate()) {
+    const month = today.slice(0, 7);
+    const net = (state.finance?.history ?? []).filter(event => event.goal === goal.id &&
+      event.date.startsWith(month) && event.date <= today && event.reason !== 'Tạo quỹ')
+      .reduce((sum, event) => sum + event.delta, 0);
+    const added = Math.min(goal.saved, Math.max(0, net));
+    const share = goalProgress({...goal, saved: goal.saved - added}, today).monthlyNeeded;
+    return Math.min(Math.max(0, share - added), Math.max(0, goal.target - goal.saved));
   }
 
   function applyRecurring(value, month) {
@@ -587,7 +608,7 @@ const Wallet = (() => {
       transactions: transactions.map(row => ({...row, source: 'demo'})), budgets, goals, recurring});
   }
 
-  return {expenses, income, limit, maxTransactions: maxRows.transactions, transactionSources, transactionSource, isBankTransactionId,
+  return {findAmount, goalNeededThisMonth, expenses, income, limit, maxTransactions: maxRows.transactions, transactionSources, transactionSource, isBankTransactionId,
     normalizeTransaction, localDate, validMonth, validDate, validAmount, period, totalSpent,
     byCategory, budgetStatus, seed, validateState, summary, trend, forecast, insights, applyRecurring,
     toCSV, migrateLegacy, goalProgress, matchRecurring, safeToSpend, anomalies, copyBudgets, parseQuick};

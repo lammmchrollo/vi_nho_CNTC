@@ -789,3 +789,33 @@ test('HTTP API bảo vệ tài khoản, tách dữ liệu và lưu bền vững'
     }
   });
 });
+
+test('trợ lý trả lời đúng tháng được hỏi trên sổ demo', async t => {
+  const server = createApp({dbPath: ':memory:', cassoEnv: {}, assistantEnv: {}, now: () => Date.parse('2026-12-22T05:00:00Z')});
+  const base = await listen(server);
+  t.after(() => close(server));
+  const demo = await request(base, '/api/demo', {method: 'POST', json: {}});
+  const cookie = demo.cookie ?? demo.response.headers.get('set-cookie').split(';')[0];
+  const month = demo.data.state.transactions.at(-1).date.slice(0, 7);
+  const asked = require('../src/shared/model').trend([], month, 3)[0].month;
+  const expected = demo.data.state.transactions.filter(row => row.type === 'out' && row.date.startsWith(asked))
+    .reduce((sum, row) => sum + row.amount, 0);
+  const label = asked.slice(5) + '/' + asked.slice(0, 4);
+  const reply = await request(base, '/api/assistant/ask', {method: 'POST', headers: {Cookie: cookie},
+    json: {month, question: `Tháng ${label} tôi chi bao nhiêu?`}});
+  assert.equal(reply.response.status, 200);
+  assert.equal(reply.data.month, asked);
+  assert.ok(reply.data.message.startsWith('Tháng ' + label));
+  assert.equal(reply.data.facts.find(item => item.label === 'Tổng chi').amount, expected);
+});
+
+test('mở demo có giới hạn riêng, không khóa đăng nhập của người cùng mạng', async t => {
+  const server = createApp({dbPath: ':memory:', cassoEnv: {}, assistantEnv: {}, authRateLimit: 1, demoRateLimit: 3, authResponseFloorMs: 0});
+  const base = await listen(server);
+  t.after(() => close(server));
+  const open = async () => (await request(base, '/api/demo', {method: 'POST', json: {}})).response.status;
+  assert.deepEqual([await open(), await open(), await open(), await open()], [201, 201, 201, 429]);
+  const login = () => request(base, '/api/login', {method: 'POST', json: {email: 'a@example.com', password: 'long-enough-password'}});
+  assert.equal((await login()).response.status, 401);
+  assert.equal((await login()).response.status, 429);
+});

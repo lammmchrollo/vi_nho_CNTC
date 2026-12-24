@@ -10,7 +10,7 @@ const Wallet = require('../shared/model');
 const Finance = require('../shared/finance');
 const Agent = require('./agent');
 const {createMailer} = require('./mailer');
-const {QUESTION_LIMIT, createFinancialAssistant, previousMonth, answerQuestion} = require('./assistant');
+const {QUESTION_LIMIT, MONTH_TOPICS, monthLabel, questionMonth, createFinancialAssistant, previousMonth, answerQuestion} = require('./assistant');
 const {CassoError, readCasso, numericId} = require('./casso');
 const {
   AuthError, PASSWORD_COST, normalizeEmail, validateNewPassword, validateLoginPassword,
@@ -25,6 +25,8 @@ const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000;
 const MAX_BODY_BYTES = 2 * 1024 * 1024;
 const AUTH_WINDOW_MS = 10 * 60 * 1000;
 const AUTH_RATE_LIMIT = 20;
+// A class often shares one public IP, so opening demos has its own, higher limit.
+const DEMO_RATE_LIMIT = 120;
 const INSERT_TRANSACTION = 'INSERT INTO "transactions" (user_id, id, type, category, amount, date, note, source) VALUES (?, ?, ?, ?, ?, ?, ?, ?)';
 const BANK_PREVIEW_TTL = 5 * 60 * 1000;
 const BANK_STATUS_DAYS = 30;
@@ -434,7 +436,7 @@ function databaseState(db, userId) {
 }
 
 function assistantWallet(db, userId, month, topic) {
-  if (['health','balance','debt','scenario','reduce','plan'].includes(topic)) return databaseState(db,userId).state;
+  if (['health','balance','debt','scenario','reduce','plan','allowance','forecast'].includes(topic)) return databaseState(db,userId).state;
   if (topic === 'goals') return {goals: walletGoals(db, userId)};
   const firstMonth = previousMonth(month) ?? month;
   return {
@@ -616,6 +618,7 @@ function createApp(options = {}) {
   const assistant = createFinancialAssistant({env: options.assistantEnv, fetcher: options.assistantFetch, now});
   const maxBodyBytes = options.maxBodyBytes ?? MAX_BODY_BYTES;
   const authRateLimit = options.authRateLimit ?? AUTH_RATE_LIMIT;
+  const demoRateLimit = options.demoRateLimit ?? DEMO_RATE_LIMIT;
   const authWindowMs = options.authWindowMs ?? AUTH_WINDOW_MS;
   const authMaxBodyBytes = Math.min(options.authMaxBodyBytes ?? 32 * 1024, maxBodyBytes);
   const authResponseFloorMs = options.authResponseFloorMs ?? 500;
@@ -665,8 +668,8 @@ function createApp(options = {}) {
     db.prepare('INSERT INTO audit (user_id, action, created_at) VALUES (?, ?, ?)').run(userId, action, nowIso(now));
   }
 
-  function consumeAuthAttempt(req) {
-    const key = clientAddress(req, proxy);
+  function consumeAuthAttempt(req, scope = 'auth', limit = authRateLimit) {
+    const key = scope + ':' + clientAddress(req, proxy);
     const current = now();
     const entry = rate.get(key);
     if (!entry || current - entry.startedAt >= authWindowMs) {
@@ -674,7 +677,7 @@ function createApp(options = {}) {
       return;
     }
     entry.count += 1;
-    if (entry.count > authRateLimit) throw new HttpError(429, 'rate_limited', 'Bạn đã thử quá nhiều lần. Vui lòng đợi rồi thử lại.');
+    if (entry.count > limit) throw new HttpError(429, 'rate_limited', 'Bạn đã thử quá nhiều lần. Vui lòng đợi rồi thử lại.');
   }
 
   // Demo workspaces are throwaway: remove them (and their data, via ON DELETE CASCADE) after a day.
@@ -1167,7 +1170,7 @@ function createApp(options = {}) {
     if (req.method === 'POST' && pathname === '/api/demo') {
       assertSameOrigin(req, proxy);
       assertJsonRequest(req);
-      consumeAuthAttempt(req);
+      consumeAuthAttempt(req, 'demo', demoRateLimit);
       await readJson(req, authMaxBodyBytes);
       purgeDemoUsers();
       const suffix = crypto.randomUUID();
@@ -1388,11 +1391,20 @@ function createApp(options = {}) {
       const intent = Agent.detect(question);
       if (body.context) return sendJson(res,200,draftReply(req,body,user,intent,question,'local'));
       if (intent?.page) return sendJson(res,200,{page:intent.page,message:'Đang mở trang.',facts:[],mode:'local'});
-      const selection = await assistant.interpret(question, body.useAi && !user.isDemo ? user.id : undefined, intent);
+      const today = Wallet.localDate(new Date(now()));
+      const asked = intent ? {month: body.month, question} : questionMonth(question, body.month, today);
+      const selection = await assistant.interpret(asked.question, body.useAi && !user.isDemo ? user.id : undefined, intent);
       requireUser(req);
       if (selection.kind) return sendJson(res,200,draftReply(req,body,user,selection,question,selection.mode));
-      const wallet = assistantWallet(db, user.id, body.month, selection.topic);
-      return sendJson(res, 200, answerQuestion(wallet, body.month, selection, Wallet.localDate(new Date(now()))));
+      const monthly = MONTH_TOPICS.includes(selection.topic);
+      if ((monthly || selection.topic === 'unsupported') && asked.unsupported) {
+        return sendJson(res, 200, {month: body.month, mode: 'local', facts: [],
+          message: asked.message ?? 'Trợ lý chỉ so sánh được hai tháng liền nhau. Xem trang Báo cáo để đối chiếu các tháng khác.'});
+      }
+      const targetMonth = monthly ? asked.month : body.month;
+      const reply = answerQuestion(assistantWallet(db, user.id, targetMonth, selection.topic), targetMonth, selection, today);
+      if (targetMonth !== body.month) reply.message = `Tháng ${monthLabel(targetMonth)}: ${reply.message}`;
+      return sendJson(res, 200, reply);
     }
 
     if (req.method === 'POST' && ['/api/bank/status', '/api/bank/preview', '/api/bank/import'].includes(pathname)) {
